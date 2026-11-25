@@ -11,13 +11,15 @@ from app.core.config import Settings
 
 RUSTAPP_BASE_URL = httpx2.URL("https://court.rustapp.io")
 RUSTAPP_CORE_URL = httpx2.URL("https://core.rustapp.io")
+RUSTAPP_COURT_MIRROR_URL = httpx2.URL("https://court.rustapp.win")
+_RUSTAPP_URLS = {RUSTAPP_BASE_URL, RUSTAPP_CORE_URL, RUSTAPP_COURT_MIRROR_URL}
 
 
 def _origin(url: httpx2.URL) -> tuple[str, str, int | None]:
     return url.scheme, url.host, url.port
 
 
-_RUSTAPP_ORIGINS = {_origin(RUSTAPP_BASE_URL), _origin(RUSTAPP_CORE_URL)}
+_RUSTAPP_ORIGINS = {_origin(url) for url in _RUSTAPP_URLS}
 
 
 def create_rustapp_http_client(
@@ -26,7 +28,7 @@ def create_rustapp_http_client(
     transport: httpx2.AsyncBaseTransport | None = None,
     base_url: httpx2.URL = RUSTAPP_BASE_URL,
 ) -> httpx2.AsyncClient:
-    if base_url not in (RUSTAPP_BASE_URL, RUSTAPP_CORE_URL):
+    if base_url not in _RUSTAPP_URLS:
         raise ValueError("Недопустимый адрес RustApp")
     return httpx2.AsyncClient(
         base_url=base_url,
@@ -54,7 +56,7 @@ class RustAppClient:
         self,
         path: str,
         *,
-        params: Mapping[str, str | int | float | bool | None] | None = None,
+        params: Mapping[str, str | int | float | bool | None | list[str]] | None = None,
     ) -> httpx2.Response:
         request = self._http.build_request("GET", path, params=params)
 
