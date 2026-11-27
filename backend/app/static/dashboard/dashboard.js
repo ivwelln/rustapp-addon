@@ -2,6 +2,7 @@
 
 const get = (id) => document.getElementById(id);
 const number = new Intl.NumberFormat("ru-RU");
+const hourNumber = new Intl.NumberFormat("ru-RU", {maximumFractionDigits: 2});
 const clock = new Intl.DateTimeFormat("ru-RU", {hour: "2-digit", minute: "2-digit", second: "2-digit"});
 const dateTime = new Intl.DateTimeFormat("ru-RU", {
   day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
@@ -49,6 +50,29 @@ function valueCell(value) {
   return element("td", value ?? "—", value == null ? "placeholder" : "");
 }
 
+function formatHours(milliseconds, lowerBound = false) {
+  if (!Number.isFinite(milliseconds) || milliseconds < 0) return "—";
+  const hours = lowerBound ? Math.floor(milliseconds / 36000) / 100 : milliseconds / 3600000;
+  return (lowerBound ? "≥ " : "") + hourNumber.format(hours);
+}
+
+function rustAppLink(section, query, title) {
+  const link = element("a", "", "rustapp-link");
+  const url = new URL(`/${encodeURIComponent(snapshot.project)}/${section}`, "https://rustapp.io");
+  url.search = new URLSearchParams(query);
+  link.href = url.href;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.title = title;
+  link.setAttribute("aria-label", title);
+  const logo = element("img", "");
+  logo.alt = "";
+  logo.width = logo.height = 16;
+  logo.src = "/dashboard-assets/rustapp.ico";
+  link.append(logo);
+  return link;
+}
+
 function rosterRow(record) {
   const row = element("tr", "");
   row.dataset.trusted = String(record.trusted);
@@ -79,17 +103,7 @@ function rosterRow(record) {
   const info = element("div", "", "player-info");
   const nameLine = element("div", "", "player-name-line");
   const name = record.name || "Имя неизвестно";
-  const profile = element("a", "", "rustapp-player-link");
-  profile.href = `https://rustapp.io/${encodeURIComponent(snapshot.project)}/players?player=${encodeURIComponent(record.steam_id)}`;
-  profile.target = "_blank";
-  profile.rel = "noopener noreferrer";
-  profile.title = "Открыть в RustApp в новой вкладке";
-  profile.setAttribute("aria-label", `${profile.title} (${name})`);
-  const logo = element("img", "");
-  logo.alt = "";
-  logo.width = logo.height = 16;
-  logo.src = "/dashboard-assets/rustapp.ico";
-  profile.append(logo);
+  const profile = rustAppLink("players", {player: record.steam_id}, `Открыть ${name} в RustApp`);
   nameLine.append(element("span", name, "player-name"), profile);
   const state = element("span", record.status === "afk" ? "AFK" : "Онлайн", "player-state");
   state.dataset.afk = record.status === "afk";
@@ -139,20 +153,19 @@ function rosterRow(record) {
     element("span", deaths));
   combat.title = record.priority ? "Вне белого списка: больше 5 убийств и меньше 2 смертей"
     : "Убийства и смерти за 24 часа по собранным данным";
-  const hours = record.project_played_ms == null ? "—"
-    : (record.playtime_lower_bound || record.playtime_days < 365 ? "≥ " : "")
-      + number.format(record.project_played_ms / 3600000);
-  const playtime = element("td", hours, "number");
+  const hours = formatHours(record.project_played_ms, record.playtime_lower_bound || record.playtime_days < 365);
+  const playtime = element("td", hours, "playtime-cell number");
   const asOf = record.playtime_as_of && hours !== "—" ? new Date(record.playtime_as_of).toLocaleString("ru-RU") : null;
   playtime.title = asOf
     ? `Часы RustApp по всем серверам проекта на ${asOf}.`
     : "Годовые часы RustApp пока неизвестны.";
   if (record.active_session_ms != null) {
-    playtime.title += ` Текущая сессия по RustApp: ${number.format(record.active_session_ms / 3600000)} ч.`;
+    playtime.title += ` Текущая сессия по RustApp: ${formatHours(record.active_session_ms)} ч.`;
   }
   if (record.trained) playtime.title += " Исследовательский срез готов.";
-  row.append(identity, element("td", record.steam_id, "steam"), whitelist,
-    valueCell(record.provider || null), country, playtime, combat);
+  const provider = valueCell(record.provider || null);
+  provider.classList.add("provider");
+  row.append(identity, combat, playtime, element("td", record.steam_id, "steam"), whitelist, provider, country);
   return row;
 }
 
@@ -166,7 +179,15 @@ function decisionRow(record) {
   if (record.reason) explanation.append(element("span", record.reason, "detail"));
   const status = element("td", "");
   status.append(badge(record.state));
-  if (record.ban_id) status.append(element("span", `Бан №${record.ban_id}`, "detail"));
+  if (record.ban_id) {
+    const external = element("div", "", "ban-summary");
+    const link = rustAppLink("bans", {
+      "ban-view-id": record.ban_id,
+      "ban-view-project": snapshot.project,
+    }, `Открыть бан №${record.ban_id} в RustApp`);
+    external.append(element("span", `Бан №${record.ban_id}`, "detail"), link);
+    status.append(external);
+  }
   if (record.verdict) status.append(element("span", verdicts[record.verdict], "detail"));
   row.append(element("td", record.steam_id, "steam"), explanation, status,
     valueCell(record.at ? dateTime.format(record.at) : null));
@@ -196,8 +217,8 @@ function renderDecision(record) {
     const check = record.eligibility;
     body.append(factsList([
       ["Проверка допуска к бану", evidenceDate(check.checked_at)],
-      ["Часы RustApp за 365 дней", check.project_ms == null ? "Недостаточно данных" : number.format(check.project_ms / 3600000)],
-      ["В том числе текущая сессия, ч", check.active_session_ms == null ? null : number.format(check.active_session_ms / 3600000)],
+      ["Часы RustApp за 365 дней", check.project_ms == null ? "Недостаточно данных" : formatHours(check.project_ms)],
+      ["В том числе текущая сессия, ч", check.active_session_ms == null ? null : formatHours(check.active_session_ms)],
       ["Пиратский клиент подтверждён", check.pirated ? "Да" : null],
     ]));
   }
@@ -370,7 +391,7 @@ function renderActivity() {
   get("search").setAttribute("aria-label", get("search").placeholder);
   get("columns").closest("table").classList.toggle("roster", players);
   const headers = players
-    ? ["Имя", "SteamID", "Белый список", "Провайдер", "Страна", "Часы за год", "K/D"]
+    ? ["Имя", "K/D", "Часы за год", "SteamID", "Белый список", "Провайдер", "Страна"]
     : ["SteamID", "Правило и основание", "Статус", "Срабатывание"];
   const query = get("search").value.trim().toLocaleLowerCase("ru");
   const records = snapshot?.[activeTab].filter((record) => (
@@ -498,12 +519,16 @@ function renderPollInterval() {
   const interval = snapshot?.poll_seconds;
   if (!pollDirty && interval != null) input.value = interval;
   input.disabled = pollSaving || interval == null || !dashboardConnected();
+  get("poll-value").value = interval == null ? "—" : `${number.format(input.valueAsNumber)} с`;
+  const current = get("poll-current");
+  current.hidden = interval == null || (interval >= Number(input.min) && interval <= Number(input.max));
+  current.textContent = current.hidden ? "" : `Сейчас ${number.format(interval)} с`;
   get("poll-save").disabled = input.disabled || !input.validity.valid
     || input.valueAsNumber === interval;
 }
 
 get("poll-seconds").addEventListener("input", () => {
-  pollDirty = true;
+  pollDirty = get("poll-seconds").valueAsNumber !== snapshot?.poll_seconds;
   get("poll-message").hidden = true;
   renderPollInterval();
 });
@@ -573,6 +598,12 @@ function showSnapshot(data) {
   get("stored-players").textContent = data.storage ? number.format(data.storage.players) : "—";
   get("stored-kills").textContent = data.storage ? number.format(data.storage.kills) : "—";
   get("project-meta").textContent = `Проект №${data.project}`;
+  const count = data.unreviewed_bans ?? 0;
+  const counter = get("decision-count");
+  counter.hidden = count === 0;
+  counter.textContent = count > 99 ? "99+" : number.format(count);
+  get("decisions-tab").setAttribute("aria-label",
+    count > 0 ? `Решения. Автобаны без вердикта: ${number.format(count)}` : "Решения");
   get("updated").textContent = `Обновлено в ${clock.format(new Date(data.updated_at))}`;
   renderChart();
   renderActivity();

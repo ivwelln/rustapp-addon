@@ -47,7 +47,9 @@
           <div><h2 id="activity-title">Игроки на серверах</h2><p id="updated">Ожидаем данные</p></div>
           <div class="switch" role="group" aria-label="Раздел">
             <button type="button" data-tab="players" aria-pressed="true">Игроки</button>
-            <button type="button" data-tab="decisions" aria-pressed="false">Решения</button>
+            <button id="decisions-tab" type="button" data-tab="decisions" aria-pressed="false">
+              Решения <span id="decision-count" class="tab-count" aria-hidden="true" hidden></span>
+            </button>
           </div>
         </div>
         <div class="table-tools">
@@ -82,11 +84,16 @@
             <h2>Очередь проверок</h2><strong id="queue">…</strong>
             <p id="ready">Готовы к проверке: …</p>
             <form id="poll-form">
-              <label for="poll-seconds">Интервал проверок, с</label>
+              <div class="interval-label">
+                <label for="poll-seconds">Интервал</label>
+                <output id="poll-value" for="poll-seconds">—</output>
+              </div>
               <div class="interval-controls">
-                <input id="poll-seconds" type="number" min="1" max="2147483647" step="1" required disabled>
+                <input id="poll-seconds" type="range" min="30" max="180" step="1" value="150" disabled>
+                <div class="interval-bounds" aria-hidden="true"><span>30 с</span><span>180 с</span></div>
                 <button id="poll-save" type="submit" class="refresh button-sm" disabled>Сохранить</button>
               </div>
+              <p id="poll-current" hidden></p>
               <p id="poll-message" role="status" hidden></p>
             </form>
           </article>
