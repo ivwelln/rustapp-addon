@@ -1,9 +1,20 @@
 name: rustapp-addon
 
+x-logging: &logging
+  driver: local
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-rustapp-environment: &rustapp-environment
+  APP_RUSTAPP_PROJECT_ID:
+  APP_LOG_LEVEL: ${APP_LOG_LEVEL:-INFO}
+
 services:
   db:
-    image: postgres:17-trixie
+    image: &postgres-image postgres:17-trixie
     restart: unless-stopped
+    logging: *logging
     environment:
       POSTGRES_USER: postgres
       POSTGRES_DB: rustapp_addon
@@ -21,6 +32,25 @@ services:
       retries: 10
       start_period: 30s
     stop_grace_period: 30s
+  db-setup:
+    profiles: ["setup"]
+    image: *postgres-image
+    entrypoint: ["/bin/sh", "/usr/local/bin/setup-db.sh"]
+    user: postgres
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    logging: *logging
+    volumes:
+      - ./deploy/setup-db.sh:/usr/local/bin/setup-db.sh:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    secrets:
+      - postgres_password
+      - app_db_password
   api:
     image: rustapp-addon-backend:prod
     build:
@@ -28,6 +58,9 @@ services:
       target: prod
     init: true
     restart: unless-stopped
+    logging: *logging
+    environment:
+      APP_RUSTAPP_PROJECT_ID:
     ports:
       - "127.0.0.1:8000:8000"
     read_only: true
@@ -36,7 +69,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-    - "no-new-privileges:true"
+      - "no-new-privileges:true"
     healthcheck:
       test:
         - CMD
@@ -61,13 +94,13 @@ services:
       target: prod
     command: ["python", "-m", "app.workers.scan_players"]
     init: true
+    logging: *logging
     read_only: true
     cap_drop:
       - ALL
     security_opt:
       - "no-new-privileges:true"
-    environment:
-      APP_LOG_LEVEL: ${APP_LOG_LEVEL:-INFO}
+    environment: *rustapp-environment
     depends_on:
       db:
         condition: service_healthy
@@ -83,13 +116,13 @@ services:
     command: ["python", "-m", "app.workers.listen_player_status"]
     init: true
     restart: unless-stopped
+    logging: *logging
     read_only: true
     cap_drop:
       - ALL
     security_opt:
       - "no-new-privileges:true"
-    environment:
-      APP_LOG_LEVEL: ${APP_LOG_LEVEL:-INFO}
+    environment: *rustapp-environment
     depends_on:
       db:
         condition: service_healthy
@@ -105,13 +138,14 @@ services:
     command: ["python", "-m", "app.workers.moderate_players"]
     init: true
     restart: unless-stopped
+    logging: *logging
     read_only: true
     cap_drop:
       - ALL
     security_opt:
       - "no-new-privileges:true"
     environment:
-      APP_LOG_LEVEL: ${APP_LOG_LEVEL:-INFO}
+      <<: *rustapp-environment
       APP_MODERATION_INITIAL_BAN_PAGES:
       APP_MODERATION_REQUEST_INTERVAL:
       APP_MODERATION_PATTERNS: ${APP_MODERATION_PATTERNS:-{}}
@@ -131,14 +165,15 @@ services:
     command: ["python", "-m", "app.workers.research_players"]
     init: true
     restart: unless-stopped
+    logging: *logging
     read_only: true
     cap_drop:
       - ALL
     security_opt:
       - "no-new-privileges:true"
     environment:
+      <<: *rustapp-environment
       APP_MODERATION_SERVER_ID: ${APP_MODERATION_SERVER_ID:-163}
-      APP_LOG_LEVEL: ${APP_LOG_LEVEL:-INFO}
     depends_on:
       db:
         condition: service_healthy
@@ -152,6 +187,7 @@ services:
       context: ./backend
       target: prod
     command: ["alembic", "upgrade", "head"]
+    logging: *logging
     read_only: true
     cap_drop:
       - ALL
