@@ -2,16 +2,29 @@ from app.services.moderation.facts import Facts, Patterns
 from app.services.moderation.patterns import (
     first_hour_kills,
     headshot_kill_ratio,
+    headshot_pair,
     long_range_headshot_kills,
     private_profile_after_ban,
     private_profile_early_kills,
+    private_profile_location,
+    rapid_kills,
     recent_registration_match,
     repeated_head_hits,
     steam_registration_match,
+    victim_reports,
 )
 
 # Priority only resolves ties. Every combat rule and P04 may act on its own.
-PRIORITY = ("P02", "P06", "P05", "P03", "P07", "P04", "P09", "P01")
+PRIORITY = ("P02", "P06", "P05", "P03", "P07", "P04", "P09", "P10", "P11", "P12", "P13", "P01")
+
+
+def current_match(code: str, match: dict, rules: Patterns) -> bool:
+    evidence = match["evidence"]
+    return (
+        match["settings"] == getattr(rules, code).model_dump()
+        and (code not in {"P06", "P07"} or bool(evidence.get("reports")))
+        and (code != "P07" or "window_start" in evidence)
+    )
 
 
 def evaluate(facts: Facts, rules: Patterns, *, entry: bool) -> dict:
@@ -33,6 +46,10 @@ def evaluate(facts: Facts, rules: Patterns, *, entry: bool) -> dict:
             "P06": repeated_head_hits.evaluate(facts, rules.P06),
             "P07": headshot_kill_ratio.evaluate(facts, rules.P07),
             "P09": first_hour_kills.evaluate(facts, rules.P09),
+            "P10": headshot_pair.evaluate(facts, rules.P10),
+            "P11": victim_reports.evaluate(facts, rules.P11),
+            "P12": rapid_kills.evaluate(facts, rules.P12),
+            "P13": private_profile_location.evaluate(facts, rules.P13),
         }
     results = {}
     for code, evidence in candidates.items():
@@ -64,6 +81,8 @@ def outcome(matches: dict) -> tuple[str, str]:
 def describe(code: str, match: dict, *, reference_ban_id: int | None = None) -> str:
     data = match["evidence"]
     config = match["settings"]
+    reports = data.get("reports", [])
+    report_note = f". Репортов за чит: {len(reports)}" if reports else ""
     if code == "P02":
         prior = next(
             (ban for ban in data["bans"] if ban["id"] == reference_ban_id), data["bans"][0]
@@ -78,7 +97,7 @@ def describe(code: str, match: dict, *, reference_ban_id: int | None = None) -> 
     if code == "P07":
         return (
             f"{data['heads']} из {data['total']} убийств в голову с {config['meters']:g} м "
-            f"за {config['minutes']} мин"
+            f"за {config['minutes']} мин{report_note}"
         )
     count = len({kill["victim"] for kill in data["kills"]})
     if code == "P03":
@@ -94,11 +113,33 @@ def describe(code: str, match: dict, *, reference_ban_id: int | None = None) -> 
     if code == "P06":
         return (
             f"За {config['minutes']} мин у {count} жертв по {config['hits']} "
-            "или больше попаданий только в голову"
+            f"или больше попаданий только в голову{report_note}"
         )
     if code == "P09":
         return (
             f"Разных жертв за {config['minutes']} мин: {count}. "
             f"Первые {config['age_minutes']} мин на проекте"
         )
+    if code == "P10":
+        return (
+            f"{count} разных жертв с {config['meters']:g} м за {config['minutes']} мин. "
+            f"По каждой от {config['hits']} попаданий с уроном только в голову"
+        )
+    if code == "P11":
+        return (
+            f"{count} жертв пожаловались на чит в течение {config['report_minutes']} мин "
+            "после своей смерти"
+        )
+    if code == "P12":
+        return (
+            f"{count} разных жертв за {config['minutes']} мин. В голову: {data['head_victims']}. "
+            f"С {config['meters']:g} м: {data['distant_victims']}"
+        )
+    if code == "P13":
+        location = ", ".join(data["network"])
+        if data["variant"] == "whitelisted_victim":
+            reason = f"убита жертва из белого списка за первые {config['whitelisted_minutes']} мин"
+        else:
+            reason = f"{count} разных жертв за первые {config['minutes']} мин"
+        return f"{location}. Закрытый Steam без даты регистрации, {reason}"
     raise ValueError("У паттерна нет самостоятельного действия блокировки")

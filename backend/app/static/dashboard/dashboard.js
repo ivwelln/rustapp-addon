@@ -213,6 +213,14 @@ function renderDecision(record) {
       ["Попаданий на жертву", settings.hits], ["Минимум убийств", settings.kills],
       ["Порог попаданий в голову, %", settings.percent], ["Возраст профиля, мин", settings.age_minutes],
       ["Допуск даты Steam, с", settings.tolerance_seconds],
+      ["Срок после бана, календарных месяцев", settings.months],
+      ["Срок репорта после смерти, мин", settings.report_minutes],
+      ["Лимит текущего подключения, мин", settings.session_minutes],
+      ["Начало подключения", evidence.session_started_at && evidenceDate(evidence.session_started_at)],
+      ["Игроков убито в голову", evidence.head_victims],
+      ["Игроков убито с нужной дистанции", evidence.distant_victims],
+      ["Провайдер, страна и город", evidence.network?.join(", ")],
+      ["Условие P13", {whitelisted_victim: "Жертва из белого списка", distinct_victims: "Серия убийств"}[evidence.variant]],
       ["Дата регистрации Steam", evidence.signed_at && evidenceDate(evidence.signed_at)],
       ["Профиль создан", evidence.first_seen && evidenceDate(evidence.first_seen)],
       ["Начало полного окна", evidence.window_start && evidenceDate(evidence.window_start)],
@@ -228,8 +236,19 @@ function renderDecision(record) {
       for (const kill of evidence.kills) {
         const distance = kill.distance == null ? "" : ` · ${number.format(kill.distance)} м`;
         const head = kill.head ? " · В голову" : "";
-        const hits = kill.head_hits_only ? ` · Попаданий в голову ${kill.head_hits_only}` : "";
+        const hitCount = rule.code === "P10" ? kill.distinct_head_hits_only : kill.head_hits_only;
+        const hits = hitCount ? ` · Попаданий в голову ${hitCount}` : "";
         list.append(element("li", `${evidenceDate(kill.created_at)} · №${kill.id} · ${kill.victim} · ${kill.weapon || "—"}${distance}${head}${hits}`));
+      }
+      section.append(list);
+    }
+    if (evidence.reports?.length) {
+      const list = element("ul", "", "evidence-list");
+      for (const report of evidence.reports) {
+        const author = report.author ? ` · Автор ${report.author}` : "";
+        const timing = report.kill_id == null ? ""
+          : ` · Через ${number.format(report.delay_ms / 1000)} с после убийства №${report.kill_id}`;
+        list.append(element("li", `Репорт №${report.id} · ${evidenceDate(report.at)}${author}${timing}`));
       }
       section.append(list);
     }

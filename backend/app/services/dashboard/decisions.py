@@ -1,7 +1,16 @@
 from app.models import Decision
 from app.services.moderation.evaluate import PRIORITY, describe
 
-KILL_FIELDS = ("id", "created_at", "victim", "weapon", "head", "distance", "head_hits_only")
+KILL_FIELDS = (
+    "id",
+    "created_at",
+    "victim",
+    "weapon",
+    "head",
+    "distance",
+    "head_hits_only",
+    "distinct_head_hits_only",
+)
 EVIDENCE_FIELDS = (
     "signed_at",
     "first_seen",
@@ -12,6 +21,11 @@ EVIDENCE_FIELDS = (
     "total",
     "window_start",
     "prior_bans",
+    "session_started_at",
+    "head_victims",
+    "distant_victims",
+    "variant",
+    "network",
 )
 RULE_FIELDS = (
     "action",
@@ -24,6 +38,10 @@ RULE_FIELDS = (
     "kills",
     "percent",
     "age_minutes",
+    "months",
+    "report_minutes",
+    "session_minutes",
+    "whitelisted_minutes",
 )
 
 
@@ -80,6 +98,13 @@ def decision_details(decision: Decision) -> dict:
                     "bans": [
                         {key: ban.get(key) for key in ("id", "at", "signed_at")}
                         for ban in evidence.get("bans", [])
+                    ],
+                    "reports": [
+                        {
+                            key: report.get(key)
+                            for key in ("id", "at", "author", "reason", "kill_id", "delay_ms")
+                        }
+                        for report in evidence.get("reports", [])
                     ],
                 },
             }

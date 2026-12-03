@@ -12,7 +12,7 @@ from app.crud.player_data import save_response
 from app.models.moderation import CollectionJob, CombatKill, Decision, Observation, ReferenceBan
 from app.models.player import Player
 from app.models.player_data import PlayerPresence, PlayerReport
-from app.services.moderation.evaluate import describe, outcome
+from app.services.moderation.evaluate import current_match, describe, outcome
 from app.services.moderation.facts import MINUTE, Ban, Kill, Patterns, Session
 
 logger = logging.getLogger(__name__)
@@ -247,7 +247,7 @@ async def reference_bans(
     )
 
 
-async def save_decision(db: AsyncSession, session: Session, matches: dict) -> None:
+async def save_decision(db: AsyncSession, session: Session, matches: dict, rules: Patterns) -> None:
     if not matches:
         return
     decision = await db.scalar(
@@ -275,9 +275,9 @@ async def save_decision(db: AsyncSession, session: Session, matches: dict) -> No
     if decision.state in {"sending", "confirmed", "superseded", "failed", "cancelled"}:
         return
     previous_primary = decision.primary_pattern
-    previous = decision.matches
-    if "P07" in matches and "window_start" not in previous.get("P07", {}).get("evidence", {}):
-        previous = {code: match for code, match in previous.items() if code != "P07"}
+    previous = {
+        code: match for code, match in decision.matches.items() if current_match(code, match, rules)
+    }
     if decision.joined_at is None:
         decision.joined_at = session.joined_at
     decision.matches = {**matches, **previous}

@@ -1,12 +1,14 @@
 from dataclasses import replace
+from datetime import UTC, datetime
 
 import pytest
 
-from app.clients.rustapp.moderation import Profile, parse_kill
+from app.clients.rustapp.moderation import Profile, parse_cheat_report, parse_kill
 from app.models import CollectionJob
 from app.services.moderation.evaluate import evaluate, outcome
-from app.services.moderation.facts import MINUTE, Ban, Facts, Kill, Patterns, Session
+from app.services.moderation.facts import MINUTE, Ban, CheatReport, Facts, Kill, Patterns, Session
 from app.services.moderation.kill_feed import PAGE_LIMIT, update_coverage
+from app.services.moderation.patterns.recent_registration_match import deadline
 
 SID = "76561198000000000"
 START = 1000 * MINUTE
@@ -22,7 +24,17 @@ def example() -> Facts:
         joined_at=START + 100,
     )
     return Facts(
-        SID, session, START, True, 12345, True, START + MINUTE, (), (), kill_feed_covered_from=START
+        SID,
+        session,
+        START,
+        True,
+        12345,
+        True,
+        START + MINUTE,
+        (),
+        (),
+        kill_feed_covered_from=START,
+        reports=(CheatReport(id=21, at=START + 2000, reason="ЧиТ"),),
     )
 
 
@@ -31,7 +43,7 @@ def hits(count=5):
         Kill(
             id=event_number,
             created_at=START + 1000 + event_number,
-            victim=str(event_number),
+            victim=str(int(SID) + 1 + event_number),
             weapon="rifle.ak",
             head=True,
             distance=50,
@@ -45,7 +57,7 @@ def test_registration_requires_same_prior_ban_for_both_rules():
     ctx = replace(
         example(),
         bans=(
-            Ban(1, "other", START - 2 * 60 * MINUTE, 12345, 163, True),
+            Ban(1, "other", START - 32 * 24 * 60 * MINUTE, 12345, 163, True),
             Ban(2, "recent", START - 1, 999999, 163, True),
         ),
     )
@@ -59,6 +71,24 @@ def test_registration_requires_same_prior_ban_for_both_rules():
     assert result["P02"]["evidence"]["bans"][0]["id"] == 3
     result = evaluate(ctx, Patterns.model_validate({"P01": {"action": "off"}}), entry=True)
     assert "P02" not in result
+
+
+def test_registration_uses_calendar_month_with_last_day_clamping():
+    def timestamp(month, day):
+        return int(datetime(2026, month, day, 12, tzinfo=UTC).timestamp()) * 1000
+
+    rule = Patterns().P02
+    assert deadline(timestamp(1, 31) + 123, rule) == timestamp(2, 28) + 123
+    assert deadline(timestamp(7, 20), rule) == timestamp(8, 20)
+    ctx = replace(
+        example(),
+        first_seen=timestamp(2, 28),
+        bans=(Ban(1, "previous", timestamp(1, 31), 12345, 163, True),),
+    )
+    assert "P02" in evaluate(ctx, Patterns(), entry=True)
+    assert "P02" not in evaluate(
+        replace(ctx, first_seen=ctx.first_seen + 1), Patterns(), entry=True
+    )
 
 
 @pytest.mark.parametrize("code", ["P03", "P04", "P05", "P06", "P07", "P09"])
@@ -134,3 +164,88 @@ def test_unknown_visibility_and_partial_damage_history():
 def test_partial_configuration_preserves_thresholds():
     config = Patterns.model_validate({"P03": {"action": "review"}, "P04": {"version": 2}})
     assert config.P03.minutes == 10 and config.P04.minutes == 15
+
+
+def test_combat_confirmation_accepts_later_cheat_report_in_same_window():
+    ctx = replace(example(), kills=hits(), at=START + 1005)
+    assert {"P06", "P07"}.isdisjoint(evaluate(ctx, Patterns(), entry=False))
+    ctx = replace(ctx, at=START + 2000)
+    result = evaluate(ctx, Patterns(), entry=False)
+    assert {"P06", "P07"} <= result.keys()
+    assert result["P07"]["evidence"]["reports"][0]["id"] == 21
+    for reason in ("ЧиТ", "ChEaT", " cheat "):
+        assert parse_cheat_report(
+            {
+                "id": 7,
+                "created_at": ctx.at,
+                "server_id": 163,
+                "target_steam_id": SID,
+                "reason": reason,
+            },
+            SID,
+            163,
+        )
+    assert not parse_cheat_report(
+        {"id": 7, "created_at": ctx.at, "server_id": 163, "target_steam_id": SID, "reason": "chat"},
+        SID,
+        163,
+    )
+    assert "P09" not in evaluate(replace(ctx, kills=hits(3)), Patterns(), entry=False)
+    body_kills = tuple(kill.model_copy(update={"head": False}) for kill in hits(4))
+    assert "P09" in evaluate(replace(ctx, kills=body_kills), Patterns(), entry=False)
+
+
+def test_headshot_pair_and_rapid_kills_count_distinct_victims():
+    kills = tuple(
+        kill.model_copy(
+            update={"head_hits_only": 3, "distinct_head_hits_only": 3, "weapon": "pistol.m92"}
+        )
+        for kill in hits(4)
+    )
+    ctx = replace(example(), kills=kills)
+    assert {"P10", "P12"} <= evaluate(ctx, Patterns(), entry=False).keys()
+    repeats = tuple(kill.model_copy(update={"victim": kills[0].victim}) for kill in kills)
+    assert {"P10", "P12"}.isdisjoint(evaluate(replace(ctx, kills=repeats), Patterns(), entry=False))
+    malformed_times = tuple(
+        kill.model_copy(update={"distinct_head_hits_only": 2}) for kill in kills
+    )
+    assert "P10" not in evaluate(replace(ctx, kills=malformed_times), Patterns(), entry=False)
+
+
+def test_victim_reports_must_follow_deaths_and_current_session_must_be_under_an_hour():
+    kills = hits(2)
+    reports = tuple(
+        CheatReport(id=kill.id + 21, at=kill.created_at + 1000, author=kill.victim, reason="CheAt")
+        for kill in kills
+    )
+    ctx = replace(example(), kills=kills, reports=reports, session_started_at=START)
+    evidence = evaluate(ctx, Patterns(), entry=False)["P11"]["evidence"]
+    assert [report["kill_id"] for report in evidence["reports"]] == [0, 1]
+    assert "P11" not in evaluate(
+        replace(ctx, session_started_at=ctx.at - 60 * MINUTE), Patterns(), entry=False
+    )
+    wrong_reports = (reports[0], reports[1].model_copy(update={"author": reports[0].author}))
+    assert "P11" not in evaluate(replace(ctx, reports=wrong_reports), Patterns(), entry=False)
+    early_reports = tuple(report.model_copy(update={"at": START + 200}) for report in reports)
+    assert "P11" not in evaluate(replace(ctx, reports=early_reports), Patterns(), entry=False)
+
+
+def test_private_profile_location_has_two_independent_variants():
+    ctx = replace(
+        example(),
+        kills=hits(1),
+        network=("PJSC Rostelecom", "RU", "Tambov"),
+        whitelisted_online_kills=frozenset({0}),
+    )
+    assert (
+        evaluate(ctx, Patterns(), entry=False)["P13"]["evidence"]["variant"] == "whitelisted_victim"
+    )
+    ctx = replace(ctx, whitelisted_online_kills=frozenset())
+    assert "P13" not in evaluate(ctx, Patterns(), entry=False)
+    ctx = replace(ctx, kills=hits(3))
+    assert (
+        evaluate(ctx, Patterns(), entry=False)["P13"]["evidence"]["variant"] == "distinct_victims"
+    )
+    assert "P13" not in evaluate(
+        replace(ctx, network=("PJSC Rostelecom", "RU", "Tver")), Patterns(), entry=False
+    )
