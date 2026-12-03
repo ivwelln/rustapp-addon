@@ -1,0 +1,41 @@
+services:
+  api:
+    networks:
+      - default
+      - dashboard
+
+  web:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
+    environment:
+      DASHBOARD_DOMAIN: ${DASHBOARD_DOMAIN:?Задайте домен панели в .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - dashboard
+    secrets:
+      - dashboard_users
+    depends_on:
+      api:
+        condition: service_healthy
+
+networks:
+  dashboard:
+
+secrets:
+  dashboard_users:
+    file: ./secrets/dashboard_users
+
+volumes:
+  caddy_data:
+  caddy_config:

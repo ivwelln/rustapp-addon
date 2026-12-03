@@ -1,0 +1,20 @@
+https://{$DASHBOARD_DOMAIN} {
+	route {
+		basic_auth {
+			import /run/secrets/dashboard_users
+		}
+
+		@foreign_write {
+			method POST PUT PATCH DELETE
+			not header Origin https://{$DASHBOARD_DOMAIN}
+		}
+		respond @foreign_write 403
+
+		# Validate the public origin before forwarding to the local-only dashboard.
+		reverse_proxy api:8000 {
+			header_up Host 127.0.0.1
+			header_up Origin http://127.0.0.1
+			header_up -Authorization
+		}
+	}
+}
