@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.clients.rustapp.client import RustAppClient, create_rustapp_http_client
 from app.clients.rustapp.exceptions import RustAppRequestNotSent, RustAppTimeoutError
 from app.core.config import ModerationSettings, Settings
-from app.crud.moderation import archive, enqueue, now_ms
+from app.crud.moderation import archive, enqueue, enqueue_report, now_ms
 from app.crud.moderation_control import set_autoban
 from app.crud.presence import confirm_presence_connection, save_presence
 from app.models import (
@@ -28,6 +28,7 @@ from app.models import (
 )
 from app.services.moderation.bans import covers_requested_ban, deliver, reconcile, sync_bans
 from app.services.moderation.collect import collect
+from app.services.moderation.facts import Patterns
 
 
 @pytest.mark.skipif(not os.getenv("MODERATION_TEST_DB_URL"), reason="Требуется тестовая PostgreSQL")
@@ -55,6 +56,9 @@ from app.services.moderation.collect import collect
         "incomplete_year",
         "stats_error",
         "local_counter_failure",
+        "late_cheat_report",
+        "late_p11_report",
+        "p13_whitelisted_victim",
     ],
 )
 async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
@@ -88,6 +92,37 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
         )
         for event_number in range(1, 4)
     ]
+    if outcome == "p13_whitelisted_victim":
+        profile.update(
+            steam={"profile_private": True},
+            steam_data={"visible": False, "signed_at": None},
+            ip_details={"provider": "PJSC Rostelecom", "country_code": "RU", "city": "Tambov"},
+        )
+        feed = feed[:1]
+    if outcome == "late_p11_report":
+        feed = feed[:2]
+    if outcome == "late_cheat_report":
+        for event_number in (4, 5):
+            feed.append(
+                {
+                    **feed[-1],
+                    "id": event_number,
+                    "target": {"steam_id": str(int(sid) + event_number)},
+                }
+            )
+        for kill in feed:
+            kill["hit_history"] = [
+                {
+                    "time": time,
+                    "attacker_steam_id": sid,
+                    "target_steam_id": kill["target"]["steam_id"],
+                    "bone": "head",
+                    "hp_old": 100 - 50 * time,
+                    "hp_new": 50 - 50 * time,
+                }
+                for time in (0, 1)
+            ]
+        feed.sort(key=lambda kill: kill["created_at"], reverse=True)
     submitted = []
     before_delivery = False
     bans = [
@@ -176,6 +211,21 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
     sessions = async_sessionmaker(engine)
     config = Settings(rustapp_access_token="test", rustapp_project_id=project)
     settings = ModerationSettings()
+    enabled_patterns = {
+        "late_cheat_report": {"P06", "P07"},
+        "late_p11_report": {"P11"},
+        "p13_whitelisted_victim": {"P13"},
+    }.get(outcome)
+    if enabled_patterns:
+        settings = ModerationSettings(
+            patterns=Patterns.model_validate(
+                {
+                    code: {"action": "off"}
+                    for code in Patterns.model_fields
+                    if code not in enabled_patterns
+                }
+            )
+        )
     try:
         async with create_rustapp_http_client(
             config, transport=httpx2.MockTransport(handle)
@@ -194,10 +244,54 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
                     server_info={sid: (163, True)},
                 )
                 await enqueue(db, project, [sid, sid], seed=False)
+                if outcome == "p13_whitelisted_victim":
+                    victim = feed[0]["target"]["steam_id"]
+                    db.add(Player(project_id=project, steam_id=victim, is_whitelisted=True))
+                    await save_presence(
+                        db,
+                        project,
+                        {victim: "online"},
+                        (start - 1000) * 1_000_000,
+                        server_info={victim: (163, False)},
+                    )
             for _ in range(2):
                 async with sessions.begin() as db:
                     job = await db.get(CollectionJob, (project, sid), with_for_update=True)
                     await collect(db, client, job, settings)
+            if outcome == "p13_whitelisted_victim":
+                async with sessions() as db:
+                    decision = await db.scalar(
+                        select(Decision).where(Decision.project_id == project)
+                    )
+                    assert decision.state == "pending"
+                    assert decision.matches["P13"]["evidence"]["variant"] == "whitelisted_victim"
+                return
+            if outcome in {"late_cheat_report", "late_p11_report"}:
+                async with sessions.begin() as db:
+                    decision_query = select(Decision).where(Decision.project_id == project)
+                    assert await db.scalar(decision_query) is None
+                    count = 2 if outcome == "late_p11_report" else 1
+                    for report_id, kill in enumerate(feed[:count], 1):
+                        report = {
+                            "id": report_id,
+                            "created_at": now - 500,
+                            "reason": "cHeAt",
+                            "server_id": 163,
+                            "target_steam_id": sid,
+                            "initiator_steam_id": kill["target"]["steam_id"],
+                        }
+                        assert await enqueue_report(db, project, sid, report)
+                    job = await db.get(CollectionJob, (project, sid), with_for_update=True)
+                    await collect(db, client, job, settings)
+                    decision = await db.scalar(decision_query)
+                    assert decision.state == "pending"
+                    assert set(decision.matches) == enabled_patterns
+                    assert (
+                        decision.matches[decision.primary_pattern]["evidence"]["reports"][0]["id"]
+                        == 1
+                    )
+                    assert requests.count(f"/players/{sid}/reports") == 1
+                return
             if outcome in {"protected_on_join", "live_only"}:
                 async with sessions() as db:
                     assert (await db.get(Player, (project, sid))).is_whitelisted
@@ -234,7 +328,7 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
                 ).one()
                 assert row.primary_pattern == "P05"
                 assert row.state == ("recorded" if outcome == "observe" else "pending")
-                assert set(row.matches) == {"P05", "P09"}
+                assert set(row.matches) == {"P05"}
                 assert (
                     await db.scalar(
                         select(func.count())

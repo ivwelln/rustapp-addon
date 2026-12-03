@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.rustapp.client import RustAppClient
 from app.clients.rustapp.exceptions import RustAppHTTPError, RustAppResponseError
-from app.clients.rustapp.moderation import Profile, parse_kill, read, results
+from app.clients.rustapp.moderation import Profile, parse_cheat_report, parse_kill, read, results
 from app.core.config import ModerationSettings
 from app.crud.moderation import archive, now_ms, reference_bans, save_decision, save_kill
 from app.crud.moderation_control import player_poll_seconds
@@ -17,15 +17,19 @@ from app.crud.presence import PRESENT, observe_server, presence_is_current
 from app.models import (
     CollectionJob,
     CombatKill,
+    ObservedPlay,
+    Player,
     PlayerData,
     PlayerPlaytime,
     PlayerPresence,
+    PlayerReport,
     ReferenceBan,
 )
 from app.services.moderation.eligibility import annual_ms, cached_project_ms
 from app.services.moderation.evaluate import evaluate
 from app.services.moderation.facts import MINUTE, Facts, Kill, Session
 from app.services.moderation.kill_feed import PAGE_LIMIT, update_coverage
+from app.services.moderation.patterns.private_profile_location import matches_network
 from app.services.moderation.playtime import (
     WHITELIST_PLAYTIME_MS,
     YEAR_MS,
@@ -53,6 +57,59 @@ async def fetch_profile(client: RustAppClient, project: int, sid: str) -> tuple[
     if profile.project_id != project or profile.steam_id != sid:
         raise RustAppResponseError("Получен профиль другого игрока или проекта")
     return profile, data
+
+
+async def whitelisted_online_kills(
+    db: AsyncSession, session: Session, kills: tuple[Kill, ...], start: int, end: int
+) -> frozenset[int]:
+    early = [kill for kill in kills if start <= kill.created_at < end]
+    if not early:
+        return frozenset()
+    project, server = session.project_id, session.server_id
+    victims = {kill.victim for kill in early}
+    trusted = set(
+        await db.scalars(
+            select(Player.steam_id).where(
+                Player.project_id == project,
+                Player.steam_id.in_(victims),
+                Player.is_whitelisted,
+            )
+        )
+    )
+    if not trusted:
+        return frozenset()
+    spans = [
+        (row.steam_id, row.started_at, row.ended_at)
+        for row in await db.scalars(
+            select(ObservedPlay).where(
+                ObservedPlay.project_id == project,
+                ObservedPlay.server_id == server,
+                ObservedPlay.steam_id.in_(trusted),
+                ObservedPlay.started_at < end,
+                ObservedPlay.ended_at > start,
+            )
+        )
+    ]
+    spans.extend(
+        (row.steam_id, row.server_since, end)
+        for row in await db.scalars(
+            select(PlayerPresence).where(
+                PlayerPresence.project_id == project,
+                PlayerPresence.server_id == server,
+                PlayerPresence.steam_id.in_(trusted),
+                PlayerPresence.status.in_(PRESENT),
+                PlayerPresence.server_since < end,
+            )
+        )
+    )
+    return frozenset(
+        kill.id
+        for kill in early
+        if any(
+            steam_id == kill.victim and begin <= kill.created_at < finish
+            for steam_id, begin, finish in spans
+        )
+    )
 
 
 async def cache_profile(db: AsyncSession, project: int, sid: str, data: dict) -> bool:
@@ -205,6 +262,9 @@ async def collect(
             live = sample
     else:
         profile = Profile.model_validate(last_profile["player"])
+        live = live_playtime(last_profile, cached["details"]["observed_at"])
+        if live is not None and not live.matches(presence):
+            live = None
         logger.debug("PostgreSQL: профиль использован из кэша | SteamID=%s", sid)
     if check_playtime:
         confirmed = await screen_playtime(db, client, job, live)
@@ -327,11 +387,18 @@ async def collect(
     rules = settings.patterns
     span = (
         max(
-            rules.P05.minutes,
-            rules.P06.minutes,
-            rules.P07.minutes,
-            rules.P09.minutes,
-            rules.P03.minutes,
+            rule.minutes
+            for rule in (
+                rules.P03,
+                rules.P05,
+                rules.P06,
+                rules.P07,
+                rules.P09,
+                rules.P10,
+                rules.P11,
+                rules.P12,
+                rules.P13,
+            )
         )
         * MINUTE
     )
@@ -346,7 +413,44 @@ async def collect(
         )
         .order_by(CombatKill.at, CombatKill.event_id)
     )
-    kills = tuple(Kill.model_validate(record.facts) for record in stored)
+    kills = tuple(
+        (
+            parse_kill(record.payload, sid)
+            if record.payload and "distinct_head_hits_only" not in record.facts
+            else None
+        )
+        or Kill.model_validate(record.facts)
+        for record in stored
+    )
+    reports = tuple(
+        report
+        for row in await db.scalars(
+            select(PlayerReport)
+            .where(
+                PlayerReport.project_id == project,
+                PlayerReport.steam_id == sid,
+                PlayerReport.created_at.between(lower, end),
+            )
+            .order_by(PlayerReport.created_at, PlayerReport.report_id)
+        )
+        if (report := parse_cheat_report(row.payload, sid, current.server_id)) is not None
+    )
+    session_started = (
+        live.started_at
+        if live is not None and live.server_id == current.server_id and live.matches(presence)
+        else None
+    )
+    joined = current.joined_at or session_started
+    protected_kills = frozenset()
+    if (
+        joined is not None
+        and profile.private_without_date
+        and rules.P13.action != "off"
+        and matches_network(profile.network, rules.P13)
+    ):
+        protected_kills = await whitelisted_online_kills(
+            db, current, kills, joined, joined + rules.P13.whitelisted_minutes * MINUTE
+        )
     first_join = (
         presence.joined_at is not None
         and presence.first_active_at == active_since
@@ -367,22 +471,25 @@ async def collect(
         kills,
         references,
         connection_observed=presence.connecting_at is not None,
+        reports=reports,
+        session_started_at=session_started,
+        network=profile.network,
+        whitelisted_online_kills=protected_kills,
     )
     matches = evaluate(facts, rules, entry=True) if first_join else {}
     covered_from = job.kill_feed_covered_from
     if covered_from is not None:
         covered_from = max(covered_from, lower)
     # Revisit the recent window after reconnects or late publication of a hit log.
-    for kill in kills:
-        if kill.created_at < start:
-            continue
+    event_times = {kill.created_at for kill in kills if kill.created_at >= start}
+    event_times.update(report.at for report in reports if report.at >= start)
+    for at in sorted(event_times):
         covered = (
             covered_from
-            if job.kill_feed_covered_through is not None
-            and kill.created_at <= job.kill_feed_covered_through
+            if job.kill_feed_covered_through is not None and at <= job.kill_feed_covered_through
             else None
         )
-        event_facts = replace(facts, at=kill.created_at, kill_feed_covered_from=covered)
+        event_facts = replace(facts, at=at, kill_feed_covered_from=covered)
         for code, result in evaluate(event_facts, rules, entry=False).items():
             matches.setdefault(code, result)
     logger.debug(
@@ -391,4 +498,4 @@ async def collect(
         len(kills),
         ", ".join(sorted(matches)) or "нет",
     )
-    await save_decision(db, current, matches)
+    await save_decision(db, current, matches, rules)

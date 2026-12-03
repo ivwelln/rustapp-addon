@@ -18,7 +18,9 @@ class Registration(Rule):
 
 
 class RecentBan(Rule):
-    minutes: int = Field(default=60, gt=0)
+    version: int = Field(default=2, ge=1)
+    months: int = Field(default=1, ge=1, le=12)
+    minutes: int | None = Field(default=None, gt=0)
 
 
 class Series(Rule):
@@ -30,7 +32,7 @@ class EarlyKills(Series):
     minutes: int = Field(default=10, gt=0)
 
 
-class AfterBan(RecentBan):
+class AfterBan(Rule):
     minutes: int = Field(default=15, gt=0)
 
 
@@ -39,11 +41,12 @@ class Distance(Series):
 
 
 class HeadHits(Series):
+    version: int = Field(default=2, ge=1)
     hits: int = Field(default=2, ge=1)
 
 
 class Ratio(Rule):
-    version: int = Field(default=2, ge=1)
+    version: int = Field(default=3, ge=1)
     minutes: int = Field(default=30, gt=0)
     kills: int = Field(default=5, gt=0)
     meters: float = Field(default=20, ge=0)
@@ -51,7 +54,36 @@ class Ratio(Rule):
 
 
 class FirstHour(Series):
+    version: int = Field(default=2, ge=1)
+    victims: int = Field(default=4, gt=0)
     age_minutes: int = Field(default=60, gt=0)
+
+
+class HeadshotPair(Distance):
+    victims: int = Field(default=2, gt=0)
+    minutes: int = Field(default=5, gt=0)
+    meters: float = Field(default=10, ge=0)
+    hits: int = Field(default=3, ge=1)
+
+
+class VictimReports(Series):
+    victims: int = Field(default=2, gt=0)
+    report_minutes: int = Field(default=5, gt=0)
+    session_minutes: int = Field(default=60, gt=0)
+
+
+class RapidKills(Distance):
+    victims: int = Field(default=4, gt=0)
+    minutes: int = Field(default=10, gt=0)
+    head_victims: int = Field(default=2, gt=0)
+    distant_victims: int = Field(default=2, gt=0)
+
+
+class PrivateProfileKills(EarlyKills):
+    whitelisted_minutes: int = Field(default=5, gt=0)
+    provider: str = "PJSC Rostelecom"
+    country_code: str = "RU"
+    city: str = "Tambov"
 
 
 class Patterns(BaseModel):
@@ -64,6 +96,10 @@ class Patterns(BaseModel):
     P06: HeadHits = HeadHits()
     P07: Ratio = Ratio()
     P09: FirstHour = FirstHour()
+    P10: HeadshotPair = HeadshotPair()
+    P11: VictimReports = VictimReports()
+    P12: RapidKills = RapidKills()
+    P13: PrivateProfileKills = PrivateProfileKills()
 
 
 class Kill(BaseModel):
@@ -75,6 +111,7 @@ class Kill(BaseModel):
     head: bool
     distance: float | None
     head_hits_only: int
+    distinct_head_hits_only: int = 0
 
     @property
     def firearm(self) -> bool:
@@ -83,6 +120,10 @@ class Kill(BaseModel):
             "hmlmg",
             "t1_smg",
         }
+
+    @property
+    def firearm_or_pistol(self) -> bool:
+        return self.firearm or self.weapon.startswith("pistol.")
 
 
 class Session(BaseModel):
@@ -123,6 +164,18 @@ class Ban:
     pirated: bool
 
 
+class CheatReport(BaseModel):
+    model_config = ConfigDict(strict=True, frozen=True)
+    id: int
+    at: int
+    reason: str
+    author: str | None = None
+
+
+def is_cheat_reason(value: object) -> bool:
+    return isinstance(value, str) and value.strip().casefold() in {"чит", "cheat"}
+
+
 @dataclass(frozen=True)
 class Facts:
     player: str
@@ -136,12 +189,20 @@ class Facts:
     bans: tuple[Ban, ...]
     connection_observed: bool = True
     kill_feed_covered_from: int | None = None
+    reports: tuple[CheatReport, ...] = ()
+    session_started_at: int | None = None
+    network: tuple[str, str, str] | None = None
+    whitelisted_online_kills: frozenset[int] = frozenset()
 
 
 def recent_kills(facts: Facts, minutes: int) -> list[Kill]:
     return [
         kill for kill in facts.kills if facts.at - minutes * MINUTE <= kill.created_at <= facts.at
     ]
+
+
+def recent_reports(facts: Facts, start: int) -> list[CheatReport]:
+    return [report for report in facts.reports if start <= report.at <= facts.at]
 
 
 def distinct(kills: list[Kill], minimum: int) -> dict | None:

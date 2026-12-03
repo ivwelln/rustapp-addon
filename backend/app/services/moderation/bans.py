@@ -34,8 +34,9 @@ from app.services.moderation.eligibility import (
     hours_proof_is_current,
     verify_ban_hours,
 )
-from app.services.moderation.evaluate import PRIORITY, describe
+from app.services.moderation.evaluate import PRIORITY, current_match, describe
 from app.services.moderation.facts import MINUTE
+from app.services.moderation.patterns.private_profile_location import matches_network
 from app.services.moderation.playtime import WHITELIST_PLAYTIME_MS, live_playtime
 
 logger = logging.getLogger(__name__)
@@ -325,17 +326,30 @@ async def deliver(
         if profile.status != "online":
             row.state = "cancelled"
             return
+        live = live_playtime(details, hours_observed_at)
+        if live is not None and not live.matches(current):
+            live = None
         allowed = {
             code: match
             for code, match in row.matches.items()
             if getattr(settings.patterns, code).action == "ban"
-            and match["settings"]["action"] == "ban"
-            and (code != "P07" or "window_start" in match["evidence"])
+            and current_match(code, match, settings.patterns)
         }
         if "P01" not in allowed:
             allowed.pop("P02", None)
         for code in PRIORITY:
             if code not in allowed or code == "P01":
+                continue
+            if code == "P11" and (
+                live is None
+                or live.started_at != allowed[code]["evidence"].get("session_started_at")
+                or now_ms() - live.started_at >= settings.patterns.P11.session_minutes * MINUTE
+            ):
+                continue
+            if code == "P13" and (
+                not profile.private_without_date
+                or not matches_network(profile.network, settings.patterns.P13)
+            ):
                 continue
             reference_ban_id = None
             if code in {"P02", "P04"}:
@@ -347,7 +361,11 @@ async def deliver(
             pattern = code
             break
         else:
-            row.state = "cancelled"
+            stale = any(
+                not current_match(code, match, settings.patterns)
+                for code, match in row.matches.items()
+            )
+            row.state = "recorded" if stale else "cancelled"
             return
         row.primary_pattern = pattern
         row.reference_ban_id = reference_ban_id
@@ -400,6 +418,11 @@ async def deliver(
         live = live_playtime(details, hours_observed_at)
         if live is not None and not live.matches(current):
             live = None
+        if pattern == "P13" and (
+            not profile.private_without_date
+            or not matches_network(profile.network, settings.patterns.P13)
+        ):
+            return
         if not await verify_ban_hours(db, client, row, live):
             return
         row.ban_ip = target_ip
@@ -443,6 +466,13 @@ async def deliver(
                 claimed.state = "pending"
                 return
             if not hours_proof_is_current(claimed.eligibility, now_ms()):
+                claimed.state = "pending"
+                return
+            if pattern == "P11" and (
+                live is None
+                or live.started_at != allowed[pattern]["evidence"].get("session_started_at")
+                or now_ms() - live.started_at >= settings.patterns.P11.session_minutes * MINUTE
+            ):
                 claimed.state = "pending"
                 return
             logger.info(

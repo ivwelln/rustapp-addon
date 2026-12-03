@@ -1,9 +1,12 @@
-from app.services.moderation.facts import MINUTE, Facts, Ratio, recent_kills
+from app.services.moderation.facts import MINUTE, Facts, Ratio, recent_kills, recent_reports
 
 
 def evaluate(facts: Facts, rule: Ratio) -> dict | None:
     window_start = max(facts.at - rule.minutes * MINUTE, facts.session.joined_at or 0)
     if facts.kill_feed_covered_from is None or facts.kill_feed_covered_from > window_start:
+        return None
+    reports = recent_reports(facts, max(window_start, facts.session.connected_at))
+    if not reports:
         return None
     kills = [
         kill
@@ -20,4 +23,5 @@ def evaluate(facts: Facts, rule: Ratio) -> dict | None:
             "total": len(kills),
             "window_start": window_start,
             "kills": [kill.model_dump() for kill in kills],
+            "reports": [report.model_dump() for report in reports],
         }
