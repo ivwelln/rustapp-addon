@@ -10,6 +10,8 @@ RustApp Addon — панель мониторинга и модерации се
 
 [Запуск](#быстрый-запуск) · [Поток данных](#как-работает-сервис) · [Оптимизация запросов](#как-сервис-снижает-нагрузку-на-rustapp) · [PostgreSQL](#как-организованы-данные-в-postgresql) · [Паттерны](#паттерны-модерации) · [Исследование](#как-собирали-паттерны)
 
+Для установки на Linux VPS см. [руководство по развёртыванию на хостинге](docs/hosting.md).
+
 ## Быстрый запуск
 
 Понадобятся Docker с Compose v2, доступ к проекту в панели RustApp и токен аккаунта. Команды выполняются из корня репозитория. Проект использует Python 3.12, FastAPI, SQLAlchemy, Alembic и PostgreSQL 17. Веб-панель работает на HTML, CSS и JavaScript.
@@ -22,20 +24,10 @@ RustApp Addon — панель мониторинга и модерации се
 | `secrets/app_db_password` | Пароль пользователя приложения `rustapp_app` |
 | `secrets/app_rustapp_access_token` | Токен аккаунта RustApp |
 
-Для новой базы сначала запустите PostgreSQL и откройте консоль администратора.
+Для новой базы создайте роль приложения через Compose. Подготовка базы запускается от имени пользователя PostgreSQL, поэтому его контейнеру нужны права чтения обоих файлов с паролями. Пример прав на Linux есть в [инструкции для хостинга](docs/hosting.md#настройки-и-секреты).
 
 ```sh
-docker compose up -d --wait db
-docker compose exec db psql -U postgres -d rustapp_addon
-```
-
-В консоли PostgreSQL создайте роль приложения. Команда `\password` запросит значение из `secrets/app_db_password` интерактивно.
-
-```sql
-CREATE ROLE rustapp_app LOGIN;
-\password rustapp_app
-ALTER DATABASE rustapp_addon OWNER TO rustapp_app;
-\q
+docker compose run --rm db-setup
 ```
 
 При наличии настроенной базы с этой ролью переходите к миграциям и запуску.
@@ -50,12 +42,13 @@ docker compose --profile tools up -d --wait api listener moderation research
 
 | Настройка | По умолчанию | Назначение |
 | --- | --- | --- |
+| `APP_RUSTAPP_PROJECT_ID` | `9867` | Проект RustApp для панели и фоновых процессов |
 | `APP_MODERATION_SERVER_ID` | `163` | Сервер для оценки поведения |
 | `APP_MODERATION_REQUEST_INTERVAL` | `1` | Минимальная пауза между HTTP-запросами обработчика, в секундах |
 | `APP_MODERATION_INITIAL_BAN_PAGES` | `1` | Глубина первого заполнения локального каталога банов |
 | `APP_MODERATION_PATTERNS` | Пороги из таблицы ниже | Настройки отдельных правил в JSON |
 
-Для другого проекта передайте одинаковый `APP_RUSTAPP_PROJECT_ID` через окружение сервисов `api`, `listener`, `moderation` и `research` в конфигурации Compose. В текущей конфигурации Python использует проект `9867`. Файлы `.env`, `secrets/` и локальные исследовательские выгрузки исключены из Git. [Конфигурация Compose](compose.yaml) · [Настройки приложения](backend/app/core/config.py)
+Настройки проекта и сервера можно задать в `.env` по образцу [`.env.example`](.env.example). Compose передаёт ID проекта панели и всем воркерам RustApp. Файлы `.env`, `secrets/` и локальные исследовательские выгрузки исключены из Git. [Конфигурация Compose](compose.yaml) · [Настройки приложения](backend/app/core/config.py)
 
 ## Как работает сервис
 
