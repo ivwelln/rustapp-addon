@@ -1,0 +1,89 @@
+import logging
+from html import escape
+from urllib.parse import urlencode
+
+import httpx2
+from pydantic import SecretStr
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.clients.telegram import TelegramError, send_message
+from app.models import Decision, PlayerData, TelegramBanNotification, TelegramSubscription
+from app.services.moderation.bans import CHEATING_BAN_REASON
+from app.services.moderation.evaluate import describe
+from app.services.moderation.subscriptions import unsubscribe
+
+logger = logging.getLogger(__name__)
+
+
+def format_ban_message(decision: Decision, player_name: str | None) -> str:
+    name = " ".join((player_name or "").split())[:100] or "Имя неизвестно"
+    pattern = decision.primary_pattern
+    evidence = describe(
+        pattern, decision.matches[pattern], reference_ban_id=decision.reference_ban_id
+    )
+    return (
+        "🚫 <b>Автоматическая блокировка</b>\n\n"
+        "👤 <b>Игрок</b>\n"
+        f"{escape(name, quote=False)} · пиратский клиент\n"
+        f"SteamID <code>{escape(decision.steam_id, quote=False)}</code>\n"
+        f"Проект {decision.project_id} · сервер наблюдения {decision.server_id}\n\n"
+        "⚠️ <b>Причина бана</b>\n"
+        f"{CHEATING_BAN_REASON} · правило <code>{escape(pattern, quote=False)}</code>\n"
+        f"<blockquote>{escape(evidence[:500], quote=False)}</blockquote>\n\n"
+        "⚖️ <b>Вердикт детектора</b>\n"
+        "Бессрочный бан на всех серверах проекта\n"
+        "✅ Подтверждён RustApp\n\n"
+        f"Бан <code>#{decision.external_id}</code> · решение <code>#{decision.id}</code>"
+    )
+
+
+async def send_next_notification(
+    sessions: async_sessionmaker[AsyncSession],
+    http: httpx2.AsyncClient,
+    token: SecretStr,
+) -> tuple[int, int] | None:
+    details = PlayerData.responses["details"]["payload"]["player"]["steam_name"].astext
+    overview = PlayerData.responses["browse-full"]["payload"]["steam_name"].astext
+    name = func.coalesce(func.nullif(details, ""), overview)
+    async with sessions.begin() as db:
+        result = await db.execute(
+            select(TelegramBanNotification, Decision, name)
+            .join(Decision, Decision.id == TelegramBanNotification.decision_id)
+            .join(
+                TelegramSubscription,
+                (TelegramSubscription.chat_id == TelegramBanNotification.chat_id)
+                & (TelegramSubscription.subscribed_at == TelegramBanNotification.subscription_at),
+            )
+            .outerjoin(
+                PlayerData,
+                (PlayerData.project_id == Decision.project_id)
+                & (PlayerData.steam_id == Decision.steam_id),
+            )
+            .where(
+                TelegramBanNotification.message_id.is_(None),
+            )
+            .order_by(TelegramBanNotification.decision_id, TelegramBanNotification.chat_id)
+            .limit(1)
+            .with_for_update(of=TelegramSubscription, skip_locked=True)
+        )
+        row = result.one_or_none()
+        if row is None:
+            return None
+        notice, decision, player_name = row
+        query = urlencode({"player": decision.steam_id})
+        try:
+            notice.message_id = await send_message(
+                http,
+                token,
+                notice.chat_id,
+                format_ban_message(decision, player_name),
+                player_url=f"https://rustapp.io/{decision.project_id}/players?{query}",
+            )
+        except TelegramError as exc:
+            if not exc.chat_unavailable:
+                raise
+            await unsubscribe(db, notice.chat_id)
+            logger.info("Telegram: подписка недоступного чата удалена | решение=%d", decision.id)
+            return None
+        return notice.decision_id, notice.message_id

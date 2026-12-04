@@ -50,6 +50,24 @@ docker compose --profile tools up -d --wait api listener moderation research
 
 Настройки проекта и сервера можно задать в `.env` по образцу [`.env.example`](.env.example). Compose передаёт ID проекта панели и всем воркерам RustApp. Файлы `.env`, `secrets/` и локальные исследовательские выгрузки исключены из Git. [Конфигурация Compose](compose.yaml) · [Настройки приложения](backend/app/core/config.py)
 
+## Уведомления об автобанах в Telegram
+
+Бот отправляет карточку, когда RustApp подтверждает новую автоматическую блокировку. В карточке видны ник, SteamID, сервер наблюдения, причина и правило с кратким описанием срабатывания, вердикт детектора и кнопка перехода к игроку в RustApp. При сбое Telegram уведомления остаются в PostgreSQL и отправляются повторно.
+
+1. Создайте бота командой `/newbot` и сохраните токен в `secrets/app_telegram_bot_token`. Контейнеру нужен доступ на чтение файла. На Linux используйте те же права, что и для токена RustApp. [@BotFather](https://t.me/BotFather)
+2. Соберите образ, примените миграции и запустите сервисы из корня репозитория.
+
+   ```sh
+   docker compose -f compose.yaml build moderation &&
+   docker compose -f compose.yaml run --rm migrate &&
+   docker compose -f compose.yaml up -d --force-recreate moderation telegram
+   docker compose -f compose.yaml logs -f telegram
+   ```
+
+3. Откройте личный чат с ботом и нажмите «Старт» или отправьте `/start`. Для подписки группы добавьте туда бота и отправьте `/start@имя_бота`. Бот ответит, что подписка включена. Для отписки отправьте `/stop` в личном чате или `/stop@имя_бота` в группе.
+
+Подписка открыта для всех, кто найдёт бота. ID чатов хранятся в PostgreSQL. Каждый чат получает новые подтверждённые автобаны с момента подписки. После перехода с ручной настройки чата отправьте `/start` один раз. Для работы боту нужен исходящий HTTPS-доступ к `api.telegram.org`.
+
 ## Как работает сервис
 
 ```mermaid

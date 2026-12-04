@@ -156,6 +156,29 @@ services:
     secrets:
       - app_rustapp_access_token
       - app_db_password
+  telegram:
+    profiles: ["telegram"]
+    image: rustapp-addon-backend:prod
+    build:
+      context: ./backend
+      target: prod
+    command: ["python", "-m", "app.workers.notify_telegram"]
+    init: true
+    restart: unless-stopped
+    logging: *logging
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    environment:
+      APP_LOG_LEVEL: ${APP_LOG_LEVEL:-INFO}
+    depends_on:
+      db:
+        condition: service_healthy
+    secrets:
+      - app_telegram_bot_token
+      - app_db_password
   research:
     profiles: ["tools"]
     image: rustapp-addon-backend:prod
@@ -206,6 +229,8 @@ secrets:
     file: ./secrets/app_rustapp_access_token
   app_db_password:
     file: ./secrets/app_db_password
+  app_telegram_bot_token:
+    file: ./secrets/app_telegram_bot_token
 
 volumes:
   pgdata:

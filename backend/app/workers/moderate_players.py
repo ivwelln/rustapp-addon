@@ -119,7 +119,11 @@ async def run() -> None:
                     sync_due = loop.time() + BAN_SYNC_SECONDS
                     async with sessions.begin() as db:
                         expedited = await reconcile(
-                            db, client, project, settings.server_id, cached_only=True
+                            db,
+                            client,
+                            project,
+                            settings.server_id,
+                            cached_only=True,
                         )
                 async with sessions.begin() as db:
                     job = None

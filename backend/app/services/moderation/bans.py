@@ -4,7 +4,7 @@ from contextlib import aclosing
 from ipaddress import ip_address
 from time import time_ns
 
-from sqlalchemy import func, select
+from sqlalchemy import func, literal, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
@@ -24,7 +24,14 @@ from app.crud.moderation_control import autoban_enabled
 from app.crud.player_data import known_sessions
 from app.crud.players import whitelist_for_playtime, whitelisted
 from app.crud.presence import player_is_afk, presence_is_current, save_presence
-from app.models import Decision, PlayerData, PlayerPresence, ReferenceBan
+from app.models import (
+    Decision,
+    PlayerData,
+    PlayerPresence,
+    ReferenceBan,
+    TelegramBanNotification,
+    TelegramSubscription,
+)
 from app.services.moderation.collect import (
     cache_profile,
     fetch_profile,
@@ -518,7 +525,12 @@ async def deliver(
 
 
 async def reconcile(
-    db: AsyncSession, client: RustAppClient, project: int, server: int, *, cached_only: bool = False
+    db: AsyncSession,
+    client: RustAppClient,
+    project: int,
+    server: int,
+    *,
+    cached_only: bool = False,
 ) -> set[int]:
     sending = await db.scalars(
         select(Decision)
@@ -583,6 +595,18 @@ async def reconcile(
             )
             continue
         row.state = "confirmed"
+        await db.execute(
+            insert(TelegramBanNotification)
+            .from_select(
+                ["decision_id", "chat_id", "subscription_at"],
+                select(
+                    literal(row.id),
+                    TelegramSubscription.chat_id,
+                    TelegramSubscription.subscribed_at,
+                ),
+            )
+            .on_conflict_do_nothing()
+        )
         logger.info(
             "Блокировка подтверждена RustApp | бан=%s решение=%s SteamID=%s "
             "проект=%s паттерн=%s | %s",
