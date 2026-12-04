@@ -115,8 +115,6 @@ async def test_unknown_afk_player_gets_only_targeted_profile_and_bounded_retry()
         await engine.dispose()
 
 
-
-
 @pytest.mark.skipif(not os.getenv("MODERATION_TEST_DB_URL"), reason="Требуется тестовая PostgreSQL")
 @pytest.mark.parametrize(
     "outcome",
@@ -143,6 +141,11 @@ async def test_unknown_afk_player_gets_only_targeted_profile_and_bounded_retry()
         "incomplete_year",
         "stats_error",
         "local_counter_failure",
+        "has_teammate",
+        "unknown_team",
+        "kd_tied",
+        "p09_kd_losing",
+        "incomplete_combat",
         "late_cheat_report",
         "late_p11_report",
         "p13_whitelisted_victim",
@@ -179,6 +182,7 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
         last_no_license=True,
         ip=session_ip,
         created_at=start,
+        team=[sid],
     )
     requests = []
     feed = [
@@ -193,7 +197,7 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
             kill_bone="head",
             weapon="rifle.ak",
         )
-        for event_number in range(1, 4)
+        for event_number in range(1, 5 if outcome == "p09_kd_losing" else 4)
     ]
     if outcome == "p13_whitelisted_victim":
         profile.update(
@@ -261,6 +265,10 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
             )
             raise httpx2.ReadTimeout("Response lost", request=req)
         if path.endswith("/details"):
+            if before_delivery and outcome == "has_teammate":
+                profile["team"] = [str(int(sid) + 10)]
+            if before_delivery and outcome == "unknown_team":
+                profile.pop("team", None)
             data = {"player": profile}
             if not (before_delivery and outcome == "missing_live_hours"):
                 seconds = {"live_only": 10_800, "combined_three_hours": 100}.get(outcome, 0)
@@ -300,6 +308,34 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
             if before_delivery and outcome == "stats_error":
                 return httpx2.Response(503)
             data = {"kills": {"steam_id": sid}, "playTime": {"total": hours, "stats": buckets}}
+        elif path.endswith("/kill-feed") and before_delivery:
+            page = int(req.url.params["page"])
+            lower, upper = (int(req.url.params[key]) for key in ("time_from", "time_to"))
+            assert lower <= upper == max(kill["created_at"] for kill in feed)
+            events = sorted(
+                (kill for kill in feed if lower <= kill["created_at"] <= upper),
+                key=lambda kill: kill["created_at"],
+                reverse=True,
+            )
+            if outcome in {"kd_tied", "p09_kd_losing"}:
+                deaths = len(events) + (outcome == "p09_kd_losing")
+                events.extend(
+                    {
+                        **feed[0],
+                        "id": event_id + 100,
+                        "initiator": feed[0]["target"],
+                        "target": feed[0]["initiator"],
+                    }
+                    for event_id in range(deaths)
+                )
+            limit = 3 if outcome == "p09_kd_losing" else 25
+            data = {
+                "page": page,
+                "limit": limit,
+                "results": events[page * limit : (page + 1) * limit],
+            }
+            if outcome == "incomplete_combat":
+                data["total"] = len(events) + 1
         else:
             records = {
                 "kill-feed": feed,
@@ -318,6 +354,7 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
         "late_cheat_report": {"P06", "P07"},
         "late_p11_report": {"P11"},
         "p13_whitelisted_victim": {"P13"},
+        "p09_kd_losing": {"P09"},
     }.get(outcome)
     if enabled_patterns:
         settings = ModerationSettings(
@@ -394,6 +431,13 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
                         == 1
                     )
                     assert requests.count(f"/players/{sid}/reports") == 1
+                if outcome == "late_p11_report":
+                    before_delivery = True
+                    requests.clear()
+                    with pytest.raises(RustAppTimeoutError):
+                        await deliver(sessions, client, project, settings)
+                    assert len(submitted) == 1
+                    assert f"/players/{sid}/kill-feed" not in requests
                 return
             if outcome in {"protected_on_join", "live_only"}:
                 async with sessions() as db:
@@ -429,17 +473,15 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
                 row = (
                     await db.scalars(select(Decision).where(Decision.project_id == project))
                 ).one()
-                assert row.primary_pattern == "P05"
+                pattern = "P09" if outcome == "p09_kd_losing" else "P05"
+                assert row.primary_pattern == pattern
                 assert row.state == ("recorded" if outcome == "observe" else "pending")
-                assert set(row.matches) == {"P05"}
-                assert (
-                    await db.scalar(
-                        select(func.count())
-                        .select_from(CombatKill)
-                        .where(CombatKill.project_id == project)
-                    )
-                    == 3
-                )
+                assert set(row.matches) == {pattern}
+                assert await db.scalar(
+                    select(func.count())
+                    .select_from(CombatKill)
+                    .where(CombatKill.project_id == project)
+                ) == len(feed)
                 observations = (
                     await db.scalars(select(Observation).where(Observation.project_id == project))
                 ).all()
@@ -451,6 +493,31 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
                     if observation.source == "checks"
                 ) == {"total": 5}
             before_delivery = True
+            expected_guard = {
+                "has_teammate": "has_teammate",
+                "unknown_team": "team_unavailable",
+                "kd_tied": "non_positive_kd",
+                "p09_kd_losing": "non_positive_kd",
+                "incomplete_combat": "combat_unavailable",
+            }.get(outcome)
+            if expected_guard is not None:
+                requests.clear()
+                await deliver(sessions, client, project, settings)
+                async with sessions() as db:
+                    row = await db.scalar(select(Decision).where(Decision.project_id == project))
+                    assert row.state == "cancelled" and row.external_id is None
+                    assert row.eligibility["outcome"] == expected_guard
+                    if expected_guard == "non_positive_kd":
+                        assert row.eligibility["combat_kills"] == len(feed)
+                        assert row.eligibility["combat_deaths"] == len(feed) + (
+                            outcome == "p09_kd_losing"
+                        )
+                assert not submitted and f"/players/{sid}/stats" not in requests
+                if outcome in {"has_teammate", "unknown_team"}:
+                    assert f"/players/{sid}/kill-feed" not in requests
+                if outcome == "p09_kd_losing":
+                    assert requests.count(f"/players/{sid}/kill-feed") == 4
+                return
             if outcome == "stats_error":
                 from app.clients.rustapp.exceptions import RustAppHTTPError
 

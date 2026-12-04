@@ -5,14 +5,85 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.rustapp.client import RustAppClient
 from app.clients.rustapp.exceptions import RustAppHTTPError, RustAppResponseError
-from app.clients.rustapp.moderation import read
+from app.clients.rustapp.moderation import is_player, read
 from app.crud.moderation import archive, now_ms
 from app.crud.players import whitelist_for_playtime
 from app.models import Decision, PlaytimeDay
+from app.services.moderation.facts import MINUTE
+from app.services.moderation.kill_feed import pvp_counts
 from app.services.moderation.playtime import WHITELIST_PLAYTIME_MS, YEAR_MS, LivePlaytime
 from app.services.research.playtime import DAY, HOUR, cache_days, daily_playtime, save_annual
 
 logger = logging.getLogger(__name__)
+
+KILL_PATTERNS = {"P03", "P05", "P06", "P07", "P09", "P10", "P12", "P13"}
+
+
+def verify_solo_player(decision: Decision, profile: dict) -> bool:
+    members = profile.get("team")
+    if isinstance(members, list) and any(
+        is_player(member) and member != decision.steam_id for member in members
+    ):
+        outcome = "has_teammate"
+        reason = "RustApp подтвердил наличие тиммейта"
+    elif isinstance(members, list) and all(member == decision.steam_id for member in members):
+        return True
+    else:
+        outcome = "team_unavailable"
+        reason = "RustApp не подтвердил состав команды"
+    decision.eligibility = {"checked_at": now_ms(), "outcome": outcome}
+    decision.state = "cancelled"
+    logger.info("Бан отменён: %s | решение=%s SteamID=%s", reason, decision.id, decision.steam_id)
+    return False
+
+
+async def verify_ban_kd(
+    client: RustAppClient, decision: Decision, pattern: str, match: dict
+) -> bool:
+    evidence = match["evidence"]
+    settings = match["settings"]
+    minutes = (
+        settings["whitelisted_minutes"]
+        if pattern == "P13" and evidence.get("variant") == "whitelisted_victim"
+        else settings["minutes"]
+    )
+    end = match["at"]
+    start = max(
+        end - minutes * MINUTE,
+        decision.connected_at,
+        (decision.joined_at or 0) if pattern == "P06" else 0,
+        evidence.get("joined_at", 0),
+        evidence.get("first_seen", 0),
+        evidence.get("window_start", 0),
+    )
+    check = {"combat_from": start, "combat_to": end}
+    try:
+        if start > end:
+            raise RustAppResponseError("Некорректное боевое окно")
+        kills, deaths = await pvp_counts(
+            client, decision.project_id, decision.server_id, decision.steam_id, start, end
+        )
+    except (RustAppResponseError, ValueError):
+        outcome = "combat_unavailable"
+    except RustAppHTTPError as exc:
+        if exc.status_code not in (400, 404, 422):
+            raise
+        check["http_status"] = exc.status_code
+        outcome = "combat_unavailable"
+    else:
+        if kills > deaths:
+            return True
+        check.update(combat_kills=kills, combat_deaths=deaths)
+        outcome = "non_positive_kd"
+    decision.eligibility = {**check, "checked_at": now_ms(), "outcome": outcome}
+    decision.state = "cancelled"
+    logger.info(
+        "Бан отменён после проверки убийств и смертей | решение=%s SteamID=%s исход=%s",
+        decision.id,
+        decision.steam_id,
+        outcome,
+    )
+    return False
 
 
 async def cached_project_ms(

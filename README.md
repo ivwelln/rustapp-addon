@@ -46,6 +46,8 @@ docker compose --profile tools up -d --wait api listener moderation research
 | `APP_MODERATION_SERVER_ID` | `163` | Сервер для оценки поведения |
 | `APP_MODERATION_REQUEST_INTERVAL` | `1` | Минимальная пауза между HTTP-запросами обработчика, в секундах |
 | `APP_MODERATION_INITIAL_BAN_PAGES` | `1` | Глубина первого заполнения локального каталога банов |
+| `APP_MODERATION_PROTECT_TEAMED_PLAYERS` | `true` | Отмена автобана при наличии тиммейта или неподтверждённом составе команды |
+| `APP_MODERATION_REQUIRE_POSITIVE_KD` | `true` | Для правил по убийствам автобан требует больше убийств, чем смертей |
 | `APP_MODERATION_PATTERNS` | Пороги из таблицы ниже | Настройки отдельных правил в JSON |
 
 Настройки проекта и сервера можно задать в `.env` по образцу [`.env.example`](.env.example). Compose передаёт ID проекта панели и всем воркерам RustApp. Файлы `.env`, `secrets/` и локальные исследовательские выгрузки исключены из Git. [Конфигурация Compose](compose.yaml) · [Настройки приложения](backend/app/core/config.py)
@@ -164,6 +166,8 @@ P05–P07 используют выбранные винтовки, ПП и пу
 ```dotenv
 APP_MODERATION_PATTERNS='{"P05":{"meters":70,"version":2,"action":"review"}}'
 ```
+
+Для P03, P05–P07, P09, P10, P12 и P13 обработчик сверяет личные PvP-убийства и смерти на сервере наблюдения в боевом окне правила до момента срабатывания. При равенстве, перевесе смертей или неполном ответе RustApp он отменяет отправку. Проверка команды действует для всех автобанов. Срабатывание и причина отмены остаются в панели.
 
 [Реализация правил](backend/app/services/moderation/patterns) · [Пороги и типы](backend/app/services/moderation/facts.py) · [Приоритеты и основания](backend/app/services/moderation/evaluate.py)
 
