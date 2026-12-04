@@ -113,8 +113,10 @@ def parse_cheat_report(row: dict, sid: str, server: int) -> CheatReport | None:
     )
 
 
-async def read(client: RustAppClient, path: str, **params) -> dict:
-    response = await client.get(path, params=params)
+async def read(
+    client: RustAppClient, path: str, *, extensions: dict[str, object] | None = None, **params
+) -> dict:
+    response = await client.get(path, params=params, extensions=extensions)
     data = response.json()
     if not isinstance(data, dict):
         raise RustAppResponseError("Неожиданный формат ответа панели")

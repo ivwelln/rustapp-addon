@@ -19,6 +19,7 @@ from app.crud.moderation import now_ms
 from app.crud.presence import player_is_online, presence_is_current
 from app.db.session import open_database_sessions
 from app.models import CollectionJob, Decision, PlayerPresence
+from app.services.moderation.afk_profile import claim_afk_profile, load_afk_profile
 from app.services.moderation.bans import deliver, reconcile, sync_bans
 from app.services.moderation.collect import collect
 from app.services.moderation.eligibility import hours_proof_is_current
@@ -60,9 +61,20 @@ async def run() -> None:
                 return
             async with sessions() as db:
                 presence = await db.get(PlayerPresence, (project, steam_id))
+                afk_since = request.extensions.get("afk_profile_since")
+                expected_presence = (
+                    (
+                        presence is not None
+                        and request.method == "GET"
+                        and request.url.path == f"/players/{steam_id}/details"
+                        and presence.status == "afk"
+                        and presence.active_since == afk_since
+                    )
+                    if afk_since is not None
+                    else presence is not None and presence.status == "online"
+                )
                 if (
-                    presence is None
-                    or presence.status != "online"
+                    not expected_presence
                     or (
                         request.method == "PUT"
                         and (
@@ -95,6 +107,7 @@ async def run() -> None:
         http.event_hooks["request"][:0] = [pace, skip_inactive_request]
         sync_due = 0.0
         reconcile_due = 0.0
+        afk_due = 0.0
         expedited: set[int] = set()
         while True:
             delay = 0
@@ -127,12 +140,20 @@ async def run() -> None:
                         )
                 async with sessions.begin() as db:
                     job = None
-                    if await presence_is_current(db, project, now_ms()):
+                    afk_job = None
+                    now = now_ms()
+                    presence_confirmed = await presence_is_current(db, project, now)
+                    if presence_confirmed:
+                        # One reserved slot prevents a busy online queue from starving profiles.
+                        if loop.time() >= afk_due:
+                            afk_job = await claim_afk_profile(db, project, now)
+                            afk_due = loop.time() + 15
+                    if afk_job is None and presence_confirmed:
                         job = await db.scalar(
                             select(CollectionJob)
                             .where(
                                 CollectionJob.project_id == project,
-                                CollectionJob.due_at <= now_ms(),
+                                CollectionJob.due_at <= now,
                                 player_is_online(CollectionJob.project_id, CollectionJob.steam_id),
                             )
                             .order_by(
@@ -161,7 +182,10 @@ async def run() -> None:
                             next_check = job.due_at
                             finished = True
                     else:
-                        delay = 2
+                        delay = 2 if afk_job is None else 0
+                if afk_job is not None:
+                    async with sessions.begin() as db:
+                        await load_afk_profile(db, client, project, afk_job)
                 if finished and job_key is not None:
                     logger.info(
                         "Модерация: проверка завершена | SteamID=%s следующая проверка=%s",

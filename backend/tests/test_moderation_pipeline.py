@@ -17,6 +17,7 @@ from app.clients.telegram import TelegramError
 from app.core.config import ModerationSettings, Settings
 from app.crud.moderation import archive, enqueue, enqueue_report, now_ms
 from app.crud.moderation_control import set_autoban
+from app.crud.player_data import save_response
 from app.crud.presence import confirm_presence_connection, save_presence
 from app.models import (
     CollectionJob,
@@ -24,17 +25,96 @@ from app.models import (
     Decision,
     Observation,
     Player,
+    PlayerData,
     PlayerPlaytime,
     PlayerSession,
     ReferenceBan,
     TelegramBanNotification,
     TelegramSubscription,
 )
+from app.services.moderation.afk_profile import (
+    AFK_PROFILE_DELAY_MS,
+    AFK_PROFILE_RETRY_MS,
+    claim_afk_profile,
+    load_afk_profile,
+)
 from app.services.moderation.bans import covers_requested_ban, deliver, reconcile, sync_bans
 from app.services.moderation.collect import collect
 from app.services.moderation.facts import Patterns
 from app.services.moderation.notifications import send_next_notification
 from app.services.moderation.subscriptions import handle_subscription, unsubscribe
+
+
+@pytest.mark.skipif(not os.getenv("MODERATION_TEST_DB_URL"), reason="Требуется тестовая PostgreSQL")
+async def test_unknown_afk_player_gets_only_targeted_profile_and_bounded_retry():
+    project = uuid4().int % (2**30) + 1
+    player = "76561198000000001"
+    known = "76561198000000002"
+    now = now_ms()
+    engine = create_async_engine(os.environ["MODERATION_TEST_DB_URL"])
+    sessions = async_sessionmaker(engine)
+    requests = []
+
+    def details(request):
+        assert request.url.path == f"/players/{player}/details"
+        assert request.extensions["afk_profile_since"] == now
+        requests.append(request)
+        if len(requests) == 1:
+            return httpx2.Response(404)
+        return httpx2.Response(
+            200,
+            json={
+                "player": {
+                    "project_id": project,
+                    "steam_id": player,
+                    "server_id": 163,
+                    "status": "afk",
+                    "created_at": now,
+                    "steam_name": "Профиль загружен",
+                    "last_no_license": True,
+                }
+            },
+        )
+
+    try:
+        async with sessions.begin() as db:
+            await save_presence(db, project, {player: "afk", known: "afk"}, now * 1_000_000)
+            await save_response(db, project, known, "browse-full", now, {"steam_name": "Старый"})
+            assert await claim_afk_profile(db, project, now) is None
+        settings = Settings(rustapp_access_token="test", rustapp_project_id=project)
+        async with create_rustapp_http_client(
+            settings, transport=httpx2.MockTransport(details)
+        ) as http:
+            client = RustAppClient(http)
+            first_at = now + AFK_PROFILE_DELAY_MS
+            async with sessions.begin() as db:
+                job = await claim_afk_profile(db, project, first_at)
+                assert job.steam_id == player and job.attempts == 1
+            async with sessions.begin() as db:
+                await load_afk_profile(db, client, project, job)
+                assert (
+                    await claim_afk_profile(db, project, first_at + AFK_PROFILE_RETRY_MS - 1)
+                    is None
+                )
+                job = await claim_afk_profile(db, project, first_at + AFK_PROFILE_RETRY_MS)
+                assert job.steam_id == player and job.attempts == 2
+            async with sessions.begin() as db:
+                await load_afk_profile(db, client, project, job)
+                profile = await db.get(PlayerData, (project, player))
+                assert (
+                    profile.responses["details"]["payload"]["player"]["steam_name"]
+                    == "Профиль загружен"
+                )
+                assert (
+                    await claim_afk_profile(db, project, first_at + 2 * AFK_PROFILE_RETRY_MS)
+                    is None
+                )
+                assert await db.get(CollectionJob, (project, player)) is None
+        assert len(requests) == 2
+    finally:
+        await engine.dispose()
+
+
 
 
 @pytest.mark.skipif(not os.getenv("MODERATION_TEST_DB_URL"), reason="Требуется тестовая PostgreSQL")
