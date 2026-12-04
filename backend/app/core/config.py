@@ -55,3 +55,9 @@ class ModerationSettings(BaseSettings):
     initial_ban_pages: int = Field(default=1, ge=1)
     request_interval: float = Field(default=1.0, gt=0)
     patterns: Patterns = Patterns()
+
+
+class TelegramSettings(BaseSettings):
+    model_config = Settings.model_config | {"env_ignore_empty": True}
+
+    telegram_bot_token: SecretStr | None = Field(default=None, min_length=1)

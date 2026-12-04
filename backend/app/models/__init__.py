@@ -7,6 +7,8 @@ from app.models.moderation import (
     ModerationControl,
     Observation,
     ReferenceBan,
+    TelegramBanNotification,
+    TelegramSubscription,
 )
 from app.models.player import Player
 from app.models.player_data import (
@@ -41,6 +43,8 @@ __all__ = [
     "CombatDeath",
     "CombatKill",
     "Decision",
+    "TelegramBanNotification",
+    "TelegramSubscription",
     "ModerationControl",
     "Observation",
     "ReferenceBan",

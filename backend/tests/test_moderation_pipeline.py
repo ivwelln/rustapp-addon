@@ -7,11 +7,13 @@ from uuid import uuid4
 
 import httpx2
 import pytest
+from pydantic import SecretStr
 from sqlalchemy import event, func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.clients.rustapp.client import RustAppClient, create_rustapp_http_client
 from app.clients.rustapp.exceptions import RustAppRequestNotSent, RustAppTimeoutError
+from app.clients.telegram import TelegramError
 from app.core.config import ModerationSettings, Settings
 from app.crud.moderation import archive, enqueue, enqueue_report, now_ms
 from app.crud.moderation_control import set_autoban
@@ -25,10 +27,14 @@ from app.models import (
     PlayerPlaytime,
     PlayerSession,
     ReferenceBan,
+    TelegramBanNotification,
+    TelegramSubscription,
 )
 from app.services.moderation.bans import covers_requested_ban, deliver, reconcile, sync_bans
 from app.services.moderation.collect import collect
 from app.services.moderation.facts import Patterns
+from app.services.moderation.notifications import send_next_notification
+from app.services.moderation.subscriptions import handle_subscription, unsubscribe
 
 
 @pytest.mark.skipif(not os.getenv("MODERATION_TEST_DB_URL"), reason="Требуется тестовая PostgreSQL")
@@ -37,6 +43,7 @@ from app.services.moderation.facts import Patterns
     [
         "confirmed",
         "confirmed_after_exit",
+        "confirmed_without_telegram",
         "wrong_ip",
         "missing_ip",
         "already_banned",
@@ -65,6 +72,21 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
     caplog.set_level(logging.INFO, logger="app")
     session_ip = None if outcome == "missing_ip" else "192.0.2.1"
     project = uuid4().int % (2**30) + 1
+    group_id = -(10**12 + project)
+    private_id, blocked_id, stopped_id = (project * 4 + i for i in (1, 2, 3))
+    chat_ids = (group_id, private_id, blocked_id, stopped_id)
+
+    def command(chat_id, text):
+        return {
+            "message": {
+                "chat": {
+                    "id": chat_id,
+                    "type": "supergroup" if chat_id < 0 else "private",
+                },
+                "text": text,
+            }
+        }
+
     sid = "76561198000000000"
     now = now_ms()
     start = now - (10_801_000 if outcome == "live_only" else 100_000)
@@ -73,6 +95,7 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
         steam_id=sid,
         server_id=163,
         status="online",
+        steam_name="Игрок <&>",
         last_no_license=True,
         ip=session_ip,
         created_at=start,
@@ -411,6 +434,7 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
                 async with sessions() as db:
                     row = await db.scalar(select(Decision).where(Decision.project_id == project))
                     assert row.state == expected[outcome]
+                    assert await db.get(TelegramBanNotification, (row.id, group_id)) is None
                 assert not submitted
                 assert "паттерн=P05" in caplog.text and "жертв" in caplog.text
                 assert "Блокировка подтверждена" not in caplog.text
@@ -449,17 +473,30 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
             assert "Отправка бессрочного бана" in caplog.text
             assert "Блокировка подтверждена" not in caplog.text
             await deliver(sessions, client, project, settings)
+            async with sessions() as db:
+                row = await db.scalar(select(Decision).where(Decision.project_id == project))
+                assert await db.get(TelegramBanNotification, (row.id, group_id)) is None
+            if outcome != "confirmed_without_telegram":
+                async with sessions.begin() as db:
+                    assert (
+                        await handle_subscription(db, command(group_id, "/start@other"), "bot")
+                        is None
+                    )
+                    for chat_id in chat_ids:
+                        assert await handle_subscription(db, command(chat_id, "/start@bot"), "bot")
+                    assert await handle_subscription(db, command(private_id, "/start"), "bot")
             async with sessions.begin() as db:
                 if outcome == "confirmed_after_exit":
                     await save_presence(db, project, {sid: "offline"}, (now + 1) * 1_000_000)
                     requests.clear()
                     await sync_bans(db, client, project)
-                    await reconcile(db, client, project, 163)
+                    await reconcile(db, client, project, 163, cached_only=True)
                     assert requests == ["/ban/browse"]
                 else:
                     await reconcile(db, client, project, 163)
                     await sync_bans(db, client, project)
                 row = await db.scalar(select(Decision).where(Decision.project_id == project))
+                decision_id = row.id
                 assert row.state == ("failed" if outcome == "wrong_ip" else "confirmed")
                 assert row.external_id == 789 and row.ban_ip == session_ip
                 reference = await db.get(ReferenceBan, (project, 789))
@@ -470,7 +507,71 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
             assert ("Блокировка подтверждена RustApp" in caplog.text) == (outcome != "wrong_ip")
             assert "паттерн=P05" in caplog.text and "жертв" in caplog.text and sid in caplog.text
             assert session_ip not in caplog.text
+
+            async with sessions() as db:
+                notices = await db.scalars(
+                    select(TelegramBanNotification).where(
+                        TelegramBanNotification.decision_id == decision_id
+                    )
+                )
+                if outcome in {"wrong_ip", "confirmed_without_telegram"}:
+                    assert not list(notices)
+                    return
+                assert {notice.chat_id for notice in notices} == set(chat_ids)
+
+            async with sessions.begin() as db:
+                assert await handle_subscription(db, command(stopped_id, "/stop"), "bot")
+                assert await db.get(TelegramSubscription, stopped_id) is None
+                assert await handle_subscription(db, command(stopped_id, "/start"), "bot")
+
+            payloads = []
+
+            def telegram_reply(request):
+                assert request.url.host == "api.telegram.org"
+                assert request.url.path.endswith("/sendMessage")
+                payloads.append(json.loads(request.content))
+                if len(payloads) == 1:
+                    return httpx2.Response(
+                        429, json={"ok": False, "parameters": {"retry_after": 42}}
+                    )
+                if payloads[-1]["chat_id"] == blocked_id:
+                    return httpx2.Response(403, json={"ok": False})
+                return httpx2.Response(200, json={"ok": True, "result": {"message_id": 23}})
+
+            token = SecretStr("123:fake-telegram-token")
+            async with httpx2.AsyncClient(
+                transport=httpx2.MockTransport(telegram_reply)
+            ) as telegram:
+                with pytest.raises(TelegramError) as error:
+                    await send_next_notification(sessions, telegram, token)
+                assert error.value.retry_after == 42
+                for _ in range(2):
+                    assert await send_next_notification(sessions, telegram, token) == (
+                        decision_id,
+                        23,
+                    )
+                assert await send_next_notification(sessions, telegram, token) is None
+                assert await send_next_notification(sessions, telegram, token) is None
+
+            async with sessions() as db:
+                assert await db.get(TelegramSubscription, blocked_id) is None
+
+            first, second, private, blocked = payloads
+            assert (
+                first == second and first["chat_id"] == group_id and first["parse_mode"] == "HTML"
+            )
+            assert private["chat_id"] == private_id and blocked["chat_id"] == blocked_id
+            assert first["reply_markup"]["inline_keyboard"][0][0]["url"] == (
+                f"https://rustapp.io/{project}/players?player={sid}"
+            )
+            message = first["text"]
+            for value in ("Игрок &lt;&amp;&gt;", sid, "Чит", "P05", "жертв", "#789", "Вердикт"):
+                assert value in message
+            assert session_ip not in message
     finally:
+        async with sessions.begin() as db:
+            for chat_id in chat_ids:
+                await unsubscribe(db, chat_id)
         await engine.dispose()
 
 

@@ -1,4 +1,6 @@
-from sqlalchemy import BigInteger, Index, Text, true
+from datetime import datetime
+
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, Text, func, text, true
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -107,5 +109,34 @@ class Decision(Base):
             "server_id",
             "connected_at",
             unique=True,
+        ),
+    )
+
+
+class TelegramSubscription(Base):
+    __tablename__ = "telegram_subscriptions"
+
+    chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    subscribed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.clock_timestamp()
+    )
+
+
+class TelegramBanNotification(Base):
+    __tablename__ = "telegram_ban_notifications"
+
+    decision_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("moderation_decisions.id", ondelete="CASCADE"), primary_key=True
+    )
+    chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    message_id: Mapped[int | None] = mapped_column(BigInteger)
+    # Ties the delivery to one subscription. Legacy deliveries have no subscription.
+    subscription_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        Index(
+            "ix_telegram_ban_pending",
+            "decision_id",
+            "chat_id",
+            postgresql_where=text("message_id IS NULL AND subscription_at IS NOT NULL"),
         ),
     )
