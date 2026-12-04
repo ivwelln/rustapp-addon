@@ -35,8 +35,20 @@ async def handle_subscription(
         return None
     chat_id = chat["id"]
     if command == "/start":
+        name = (
+            " ".join(part for key in ("first_name", "last_name") if (part := chat.get(key)))
+            if chat["type"] == "private"
+            else chat.get("title")
+        )
+        statement = insert(TelegramSubscription).values(
+            chat_id=chat_id, display_name=name[:160] if name else None
+        )
         await db.execute(
-            insert(TelegramSubscription).values(chat_id=chat_id).on_conflict_do_nothing()
+            statement.on_conflict_do_update(
+                index_elements=[TelegramSubscription.chat_id],
+                set_={"display_name": statement.excluded.display_name},
+                where=statement.excluded.display_name.is_not(None),
+            )
         )
         return (
             chat_id,

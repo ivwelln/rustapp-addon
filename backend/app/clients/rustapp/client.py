@@ -94,8 +94,11 @@ class RustAppClient:
         path: str,
         *,
         params: Mapping[str, str | int | float | bool | None] | None = None,
+        extensions: Mapping[str, object] | None = None,
     ) -> httpx2.Response:
-        return await self._send(self._http.build_request("GET", path, params=params))
+        return await self._send(
+            self._http.build_request("GET", path, params=params, extensions=extensions)
+        )
 
     async def put_player_ban(self, steam_id: str, body: dict) -> httpx2.Response:
         request = self._http.build_request("PUT", f"/players/{steam_id}/ban", json=body)

@@ -17,7 +17,9 @@ const verdicts = {
   inconclusive: "Недостаточно доказательств",
 };
 const evidenceTime = new Intl.DateTimeFormat("ru-RU", {dateStyle: "medium", timeStyle: "medium"});
+const calendarDate = new Intl.DateTimeFormat("ru-RU", {dateStyle: "medium"});
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const compactLayout = matchMedia("(max-width: 760px)");
 const rowMotion = {duration: 360, easing: "cubic-bezier(.22, 1, .36, 1)"};
 const rowContents = new WeakMap();
 let snapshot = null;
@@ -30,6 +32,7 @@ let activeTab = "players";
 let presenceFilter = "all";
 let lastTableKey = null;
 let lastView = null;
+let lastSubscribersKey = null;
 
 function element(tag, content, className) {
   const node = document.createElement(tag);
@@ -47,6 +50,18 @@ function badge(status) {
 
 function valueCell(value) {
   return element("td", value ?? "—", value == null ? "placeholder" : "");
+}
+
+function labelCells(row, labels) {
+  row.setAttribute("role", "row");
+  for (const [index, cell] of Array.from(row.cells).entries()) {
+    cell.setAttribute("role", "cell");
+    if (labels[index]) {
+      const label = element("span", labels[index], "mobile-cell-label");
+      label.setAttribute("aria-hidden", "true");
+      cell.prepend(label);
+    }
+  }
 }
 
 function rosterRow(record) {
@@ -106,11 +121,11 @@ function rosterRow(record) {
 
   const whitelist = element("td", "");
   const manual = record.whitelist_reason === "manual";
-  if (record.trusted && !manual) {
-    const icon = element("span", "✓", "trust");
+  if (snapshot.read_only || (record.trusted && !manual)) {
+    const icon = element("span", record.trusted ? "✓" : "—", "trust");
     icon.title = record.whitelist_reason === "license" ? "Белый список по лицензии"
       : record.whitelist_reason === "playtime" ? "Белый список по игровому времени"
-      : "В белом списке";
+      : record.trusted ? "В белом списке" : "Вне белого списка";
     icon.setAttribute("role", "img");
     icon.setAttribute("aria-label", icon.title);
     whitelist.append(icon);
@@ -153,6 +168,7 @@ function rosterRow(record) {
   if (record.trained) playtime.title += " Исследовательский срез готов.";
   row.append(identity, element("td", record.steam_id, "steam"), whitelist,
     valueCell(record.provider || null), country, playtime, combat);
+  labelCells(row, [null, null, null, "Провайдер", "Страна", "Часы за год", "K/D"]);
   return row;
 }
 
@@ -170,6 +186,7 @@ function decisionRow(record) {
   if (record.verdict) status.append(element("span", verdicts[record.verdict], "detail"));
   row.append(element("td", record.steam_id, "steam"), explanation, status,
     valueCell(record.at ? dateTime.format(record.at) : null));
+  labelCells(row, [null, null, null, "Срабатывание"]);
   return row;
 }
 
@@ -256,7 +273,7 @@ function renderDecision(record) {
   }
   get("verdict").value = record.verdict || "";
   get("verdict-note").value = record.verdict_note || "";
-  get("decision-review").hidden = false;
+  get("decision-review").hidden = Boolean(snapshot?.read_only);
   decisionMessage(record.verdict_at ? `Сохранено ${evidenceDate(record.verdict_at)}` : "");
 }
 
@@ -343,6 +360,7 @@ function syncActivityRows(items, animate) {
         const title = element("td", "Белый список");
         title.colSpan = 7;
         row.append(title);
+        labelCells(row, []);
       } else {
         row = activeTab === "players" ? rosterRow(record) : decisionRow(record);
       }
@@ -383,15 +401,25 @@ function syncActivityRows(items, animate) {
 
 function renderActivity() {
   const players = activeTab === "players";
-  get("activity-title").textContent = players ? "Игроки на серверах" : "Решения модерации";
+  const telegram = activeTab === "telegram";
+  get("activity-title").textContent = telegram ? "Подписчики Telegram"
+    : players ? "Игроки на серверах" : "Решения модерации";
+  get("activity-table").hidden = telegram;
+  get("telegram-panel").hidden = !telegram || !snapshot;
   get("filters").hidden = !players;
-  get("search").placeholder = players ? "Имя или SteamID" : "Поиск по SteamID";
+  get("search").placeholder = telegram ? "Имя или номер подписки"
+    : players ? "Имя или SteamID" : "Поиск по SteamID";
   get("search").setAttribute("aria-label", get("search").placeholder);
+  const query = get("search").value.trim().toLocaleLowerCase("ru");
+  if (telegram) {
+    renderSubscribers(query);
+    get("roster-footer").hidden = true;
+    return;
+  }
   get("columns").closest("table").classList.toggle("roster", players);
   const headers = players
     ? ["Имя", "SteamID", "Белый список", "Провайдер", "Страна", "Часы за год", "K/D"]
     : ["SteamID", "Правило и основание", "Статус", "Срабатывание"];
-  const query = get("search").value.trim().toLocaleLowerCase("ru");
   const records = snapshot?.[activeTab].filter((record) => (
     (!players || presenceFilter === "all" || record.status === presenceFilter)
     && (record.steam_id.includes(query) || (players && record.name?.toLocaleLowerCase("ru").includes(query)))
@@ -401,9 +429,11 @@ function renderActivity() {
   if (currentKey !== lastTableKey) {
     if (lastView?.tab !== activeTab) {
       const heading = element("tr", "");
+      heading.setAttribute("role", "row");
       for (const title of headers) {
         const cell = element("th", title);
         cell.scope = "col";
+        cell.setAttribute("role", "columnheader");
         heading.append(cell);
       }
       get("columns").replaceChildren(heading);
@@ -417,7 +447,8 @@ function renderActivity() {
       }
       items.push({key: players ? `player:${record.steam_id}` : `decision:${record.id}`, record});
     }
-    const animate = !reducedMotion.matches && (lastView?.key === viewKey || !get("rows").hasChildNodes());
+    const animate = !reducedMotion.matches && !compactLayout.matches
+      && (lastView?.key === viewKey || !get("rows").hasChildNodes());
     syncActivityRows(items, animate);
     lastTableKey = currentKey;
     lastView = {key: viewKey, tab: activeTab};
@@ -434,6 +465,41 @@ function renderActivity() {
   if (snapshot && players) {
     get("visible-count").textContent = `Показано ${records.length} из ${snapshot.players.length}`;
   }
+}
+
+function renderSubscribers(query) {
+  const subscribers = snapshot?.telegram_subscribers ?? [];
+  const matches = subscribers.filter((record) => record.number.includes(query)
+    || record.name?.toLocaleLowerCase("ru").includes(query));
+  const total = get("telegram-total");
+  total.hidden = !subscribers.length;
+  total.textContent = query
+    ? `Показано ${number.format(matches.length)} из ${number.format(subscribers.length)}`
+    : `Активных подписок: ${number.format(subscribers.length)}`;
+  const key = JSON.stringify(matches);
+  if (key !== lastSubscribersKey) {
+    get("telegram-list").replaceChildren(...matches.map((record) => {
+      const item = element("li", "", "telegram-subscriber");
+      const name = record.name || `Подписка №${record.number}`;
+      const avatar = element("span", record.name ? Array.from(name)[0].toLocaleUpperCase("ru") : "↗",
+        "telegram-avatar");
+      avatar.setAttribute("aria-hidden", "true");
+      const identity = element("div", "", "telegram-identity");
+      identity.append(element("strong", name));
+      if (record.since) {
+        identity.append(element("span", `С ${calendarDate.format(new Date(record.since))}`));
+      }
+      item.append(avatar, identity);
+      return item;
+    }));
+    lastSubscribersKey = key;
+  }
+  const waiting = !snapshot && get("connection").dataset.state !== "error";
+  get("roster-loading").hidden = !waiting;
+  const empty = get("empty");
+  empty.hidden = waiting || matches.length > 0;
+  empty.textContent = !snapshot ? "Данные пока недоступны"
+    : query ? "Подписок по этому запросу нет" : "У бота пока нет подписчиков";
 }
 
 function renderChart() {
@@ -473,6 +539,7 @@ function renderAutoban() {
   const button = get("autoban-toggle");
   state.textContent = enabled == null ? "…" : enabled ? "Включены" : "Выключены";
   state.dataset.enabled = enabled ?? "";
+  button.hidden = Boolean(snapshot?.read_only);
   button.textContent = autobanSaving ? "Сохраняем…" : enabled == null ? "Изменить"
     : enabled ? "Выключить" : "Включить";
   button.disabled = autobanSaving || enabled == null || get("connection").dataset.state !== "ok";
@@ -483,7 +550,7 @@ function dashboardConnected() {
 }
 
 async function changeWhitelist(steamId, enabled) {
-  if (!dashboardConnected() || whitelistSaving.has(steamId)) return;
+  if (!dashboardConnected() || snapshot?.read_only || whitelistSaving.has(steamId)) return;
   const message = get("whitelist-message");
   whitelistSaving.add(steamId);
   renderWhitelistActions();
@@ -515,8 +582,9 @@ function renderWhitelistActions() {
 function renderPollInterval() {
   const input = get("poll-seconds");
   const interval = snapshot?.poll_seconds;
+  get("poll-save").hidden = Boolean(snapshot?.read_only);
   if (!pollDirty && interval != null) input.value = interval;
-  input.disabled = pollSaving || interval == null || !dashboardConnected();
+  input.disabled = snapshot?.read_only || pollSaving || interval == null || !dashboardConnected();
   get("poll-save").disabled = input.disabled || !input.validity.valid
     || input.valueAsNumber === interval;
 }
@@ -579,6 +647,7 @@ get("autoban-toggle").addEventListener("click", async () => {
 function showSnapshot(data) {
   if (snapshot && data.updated_at < snapshot.updated_at) return;
   snapshot = data;
+  get("read-only").hidden = !data.read_only;
   snapshotReceivedAt = performance.now();
   const afk = data.players.filter((player) => player.status === "afk").length;
   const trusted = data.players.filter((player) => player.trusted).length;

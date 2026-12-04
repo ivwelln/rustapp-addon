@@ -10,8 +10,89 @@ from app.crud.moderation import now_ms
 from app.crud.player_data import save_response
 from app.crud.presence import save_presence
 from app.main import app
-from app.models import CollectionJob, CombatKill, Decision, Observation, Player, PlayerReport
+from app.models import (
+    CollectionJob,
+    CombatKill,
+    Decision,
+    Observation,
+    Player,
+    PlayerReport,
+    TelegramSubscription,
+)
 from app.services.dashboard.roster import DAY_MS, online_players
+from app.services.dashboard.updates import DashboardUpdates
+from app.services.moderation.subscriptions import unsubscribe
+
+
+@pytest.mark.skipif(not os.getenv("MODERATION_TEST_DB_URL"), reason="Требуется тестовая PostgreSQL")
+async def test_public_dashboard_is_read_only_and_anonymizes_telegram(monkeypatch):
+    project = uuid4().int % (2**30) + 1
+    chat_id = uuid4().int % (2**40) + 1
+    steam_id = "76561198000004562"
+    engine = create_async_engine(os.environ["MODERATION_TEST_DB_URL"])
+    sessions = async_sessionmaker(engine)
+    monkeypatch.setattr(app.state, "dashboard_sessions", sessions, raising=False)
+    monkeypatch.setattr(app.state, "dashboard_project", project, raising=False)
+    monkeypatch.setitem(app.state._state, "dashboard_public", True)
+    monkeypatch.setattr(app.state, "dashboard_updates", DashboardUpdates(), raising=False)
+    try:
+        async with sessions.begin() as db:
+            subscriber = TelegramSubscription(chat_id=chat_id, display_name="Имя для модератора")
+            decision = Decision(
+                project_id=project,
+                steam_id=steam_id,
+                server_id=163,
+                connected_at=1,
+                primary_pattern="P11",
+                state="recorded",
+                action="observe",
+                verdict_note="Служебная заметка",
+                matches={
+                    "P11": {
+                        "at": 7,
+                        "settings": {"report_minutes": 5},
+                        "evidence": {
+                            "kills": [],
+                            "reports": [{"id": 1, "author": "76561198000004563"}],
+                        },
+                    }
+                },
+            )
+            db.add_all((subscriber, decision))
+            await db.flush()
+            number, decision_id = str(subscriber.dashboard_id), decision.id
+        transport = httpx2.ASGITransport(app=app)
+        origin = "https://panel.example.com"
+        async with httpx2.AsyncClient(transport=transport, base_url=origin) as client:
+            assert (await client.get("/")).status_code == 200
+            data = (await client.get("/api/dashboard")).json()
+            assert data["read_only"] is True
+            assert {"number": number} in data["telegram_subscribers"]
+            assert all(set(value) == {"number"} for value in data["telegram_subscribers"])
+            card = (await client.get(f"/api/dashboard/decisions/{decision_id}")).json()
+            assert card["verdict_note"] is None
+            assert "author" not in card["rules"][0]["evidence"]["reports"][0]
+            for path, body in (
+                ("autoban", {"enabled": False}),
+                ("poll-interval", {"seconds": 1}),
+                (f"players/{steam_id}/whitelist", {"enabled": True}),
+                (f"decisions/{decision_id}", {"verdict": "false_positive"}),
+            ):
+                response = await client.put(
+                    f"/api/dashboard/{path}", json=body, headers={"Origin": origin}
+                )
+                assert response.status_code == 405
+        app.state.dashboard_public = False
+        async with httpx2.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
+            data = (await client.get("/api/dashboard")).json()
+            assert data["read_only"] is False
+            by_number = {item["number"]: item for item in data["telegram_subscribers"]}
+            assert by_number[number]["name"] == "Имя для модератора"
+            assert "chat_id" not in by_number[number]
+    finally:
+        async with sessions.begin() as db:
+            await unsubscribe(db, chat_id)
+        await engine.dispose()
 
 
 @pytest.mark.skipif(not os.getenv("MODERATION_TEST_DB_URL"), reason="Требуется тестовая PostgreSQL")

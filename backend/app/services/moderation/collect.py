@@ -51,8 +51,11 @@ JOIN_DATA_TTL = 10 * MINUTE
 PLAYTIME_RETRY_MS = 15 * MINUTE
 
 
-async def fetch_profile(client: RustAppClient, project: int, sid: str) -> tuple[Profile, dict]:
-    data = await read(client, f"/players/{sid}/details")
+async def fetch_profile(
+    client: RustAppClient, project: int, sid: str, *, afk_since: int | None = None
+) -> tuple[Profile, dict]:
+    extensions = {"afk_profile_since": afk_since} if afk_since is not None else None
+    data = await read(client, f"/players/{sid}/details", extensions=extensions)
     profile = Profile.model_validate(data["player"])
     if profile.project_id != project or profile.steam_id != sid:
         raise RustAppResponseError("Получен профиль другого игрока или проекта")

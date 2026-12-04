@@ -23,7 +23,8 @@
         </span>
         RustApp
       </a>
-      <a class="caption-1" href="#workspace">Мониторинг</a>
+      <a class="caption-1" href="#workspace">Игроки</a>
+      <a class="caption-1" href="#summary">Сводка</a>
       <a class="caption-1" href="#rules">Правила</a>
     </nav>
   </header>
@@ -34,6 +35,7 @@
         <h1>Игроки и модерация</h1>
         <div class="intro-meta caption-2">
           <p id="project-meta"></p>
+          <p id="read-only" hidden>Только просмотр</p>
           <p class="connection" id="connection" data-state="wait" role="status">
             <span id="connection-label">Подключение</span>
           </p>
@@ -48,6 +50,7 @@
           <div class="switch" role="group" aria-label="Раздел">
             <button type="button" data-tab="players" aria-pressed="true">Игроки</button>
             <button type="button" data-tab="decisions" aria-pressed="false">Решения</button>
+            <button type="button" data-tab="telegram" aria-pressed="false">Telegram</button>
           </div>
         </div>
         <div class="table-tools">
@@ -56,12 +59,16 @@
             <button type="button" data-status="online" aria-pressed="false">Онлайн</button>
             <button type="button" data-status="afk" aria-pressed="false">AFK</button>
           </div>
-          <input id="search" type="search" placeholder="Имя или SteamID" aria-label="Поиск игроков">
+          <input id="search" type="search" placeholder="Имя или SteamID" aria-label="Поиск игроков" autocapitalize="off" spellcheck="false">
         </div>
         <p id="whitelist-message" class="notice body-6" role="status" hidden></p>
-        <div class="table-scroll" tabindex="0" role="region" aria-label="Таблица мониторинга">
-          <table><thead id="columns"></thead><tbody id="rows"></tbody></table>
+        <div class="table-scroll" id="activity-table" tabindex="0" role="region" aria-label="Таблица мониторинга">
+          <table role="table"><thead id="columns" role="rowgroup"></thead><tbody id="rows" role="rowgroup"></tbody></table>
         </div>
+        <section id="telegram-panel" class="telegram-panel" aria-label="Подписчики бота" hidden>
+          <p id="telegram-total" class="telegram-total" hidden></p>
+          <ul id="telegram-list" class="telegram-list"></ul>
+        </section>
         <div id="roster-loading" class="roster-loading" role="status" aria-label="Загружаем данные">
           <span></span><span></span><span></span>
         </div>
@@ -72,7 +79,7 @@
         </div>
       </section>
 
-      <aside class="sidebar" aria-label="Статистика проекта">
+      <aside class="sidebar" id="summary" aria-label="Статистика проекта">
         <section class="panel metrics" aria-label="Сводка">
           <article class="metric">
             <h2>На серверах</h2><strong id="online-total">…</strong>
@@ -84,7 +91,7 @@
             <form id="poll-form">
               <label for="poll-seconds">Интервал проверок, с</label>
               <div class="interval-controls">
-                <input id="poll-seconds" type="number" min="1" max="2147483647" step="1" required disabled>
+                <input id="poll-seconds" type="number" inputmode="numeric" min="1" max="2147483647" step="1" required disabled>
                 <button id="poll-save" type="submit" class="refresh button-sm" disabled>Сохранить</button>
               </div>
               <p id="poll-message" role="status" hidden></p>

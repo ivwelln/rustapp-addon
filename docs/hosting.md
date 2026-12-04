@@ -1,12 +1,12 @@
 # Установка RustApp Addon на Linux VPS
 
-Понадобятся Linux VPS с доступом по SSH, Docker Engine с Compose v2, Git и OpenSSL. Сервер должен иметь исходящий доступ к реестрам контейнеров, источнику Python-пакетов и RustApp по HTTPS и WebSocket. Для установки нужен доступ к репозиторию и токен аккаунта RustApp с доступом к обслуживаемому проекту.
+Понадобятся Linux VPS с доступом по SSH, Docker Engine с Compose v2, Git и OpenSSL. Сервер должен иметь исходящий доступ к реестрам контейнеров, источнику Python-пакетов и RustApp по HTTPS и WebSocket. Для установки нужен токен аккаунта RustApp с доступом к обслуживаемому проекту. Для уведомлений также нужен исходящий доступ к Telegram.
 
-На VPS выполняйте команды из корня репозитория. `-f compose.yaml` явно выбирает конфигурацию с production-образом. PostgreSQL доступен внутри сети Compose, а веб-панель публикуется на `127.0.0.1:8000` VPS. Для доступа к панели достаточно SSH.
+На VPS выполняйте команды из корня репозитория. `-f compose.yaml` выбирает конфигурацию с production-образом. Публичную панель без пароля обслуживает Caddy по HTTPS. Любой посетитель может открыть мониторинг. Для изменения белого списка, интервала, автобанов и вердиктов используется локальная панель на `127.0.0.1:8000` через SSH-туннель. PostgreSQL доступен внутри сети Compose.
 
 ## Настройки и секреты
 
-При первой установке выполните `cp .env.example .env`. Укажите в `.env` фактические `APP_RUSTAPP_PROJECT_ID` и `APP_MODERATION_SERVER_ID`.
+При первой установке выполните `cp .env.example .env`. Укажите в `.env` фактические `APP_RUSTAPP_PROJECT_ID` и `APP_MODERATION_SERVER_ID`. Для публичного доступа укажите имя хоста в `DASHBOARD_DOMAIN`, например `rustapp.example.com`. Добавьте DNS-запись на адрес VPS и откройте входящие TCP-порты 80 и 443. Caddy выпустит и будет обновлять сертификат. Порт 8000 привязан к локальному адресу VPS.
 
 На **новой установке** создайте два независимых пароля. При переносе существующей базы сохраните пароли её ролей и используйте те же значения в файлах секретов.
 
@@ -27,10 +27,12 @@ chmod 0444 secrets/postgres_password secrets/app_db_password secrets/app_rustapp
 
 Compose монтирует каждый файл отдельно и выдаёт его только сервисам, которым он нужен. Права `0700` на родительский каталог закрывают доступ к этим файлам для других обычных пользователей VPS.
 
+Для Telegram запишите токен бота в `secrets/app_telegram_bot_token` и задайте файлу права `0444`. Подписчики подключаются командой `/start`, отключаются командой `/stop`. На публичной панели видны номера активных подписок. Локальная панель также показывает дату подписки и имя, полученное от Telegram при `/start`.
+
 ## Первый запуск
 
 ```sh
-docker compose -f compose.yaml --profile tools build api
+docker compose -f compose.yaml build api
 docker compose -f compose.yaml run --rm db-setup
 docker compose -f compose.yaml run --rm migrate
 docker compose -f compose.yaml up -d --wait api
@@ -45,21 +47,28 @@ curl -fsS http://127.0.0.1:8000/ready
 ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8000:127.0.0.1:8000 user@vps
 ```
 
-Откройте [панель](http://127.0.0.1:8000/) и отключите автобаны в одноимённой карточке перед первым запуском обработчика. Настройка сохраняется в PostgreSQL для выбранного проекта. Затем на VPS запустите слушателя и обработчик.
+Откройте [локальную панель](http://127.0.0.1:8000/) и проверьте состояние автобанов. Настройка сохраняется в PostgreSQL для выбранного проекта. Запустите слушателя, обработчик и исследовательский сбор.
 
 ```sh
-docker compose -f compose.yaml up -d listener moderation
-docker compose -f compose.yaml logs --tail 100 listener moderation
+docker compose -f compose.yaml up -d listener moderation research
+docker compose -f compose.yaml logs --tail 100 listener moderation research
 ```
 
-Проверьте в журнале подключение к RustApp, а в панели появление игроков и обновление очереди. Исследовательский сбор можно запустить отдельной командой `docker compose -f compose.yaml up -d research`.
+Проверьте в журнале подключение к RustApp, а в панели появление игроков и обновление очереди. После настройки домена запустите веб-вход. При наличии токена бота запустите также Telegram.
+
+```sh
+docker compose -f compose.yaml up -d --wait web
+docker compose -f compose.yaml up -d telegram
+```
+
+Откройте `https://<ваш домен>/` с телефона. Запрос к `/ready` должен давать `{"status":"ready"}`. Вкладка Telegram обновляется при подписке или отписке.
 
 ## Обновление и резервные копии
 
 Данные PostgreSQL находятся в томе `pgdata` проекта Compose. При обновлении сохраняйте имя проекта и том. Резервные копии храните вне checkout и копируйте на отдельное хранилище с ограниченным доступом.
 
 1. Запишите Git-коммит текущего релиза. Переключитесь на выбранный новый коммит и соберите production-образ командой `docker compose -f compose.yaml --profile tools build api`.
-2. Остановите `api`, `listener` и `moderation`, а также `research`, если он запущен, через `docker compose -f compose.yaml --profile tools stop api listener moderation research`.
+2. Остановите запущенные сервисы приложения через `docker compose -f compose.yaml --profile tools --profile hosting --profile telegram stop api public-api web listener moderation research telegram`.
 3. Сделайте резервную копию. Проверьте код завершения `pg_dump` и возможность прочитать оглавление архива.
 
    ```sh
@@ -71,7 +80,7 @@ docker compose -f compose.yaml logs --tail 100 listener moderation
    docker compose -f compose.yaml exec -T db pg_restore --list < "$backup"
    ```
 
-4. Выполните `docker compose -f compose.yaml run --rm migrate` и `docker compose -f compose.yaml up -d --wait api`. Проверьте `/ready`, затем запустите ранее работавшие фоновые сервисы и проверьте их журналы.
+4. Выполните `docker compose -f compose.yaml run --rm migrate` и `docker compose -f compose.yaml up -d --wait api`. Проверьте `/ready`, затем запустите ранее работавшие `web` и фоновые сервисы. Проверьте их журналы.
 
 Если обновление сорвалось, остановите приложение и сохраните текущий том. Когда миграции изменили схему, подготовьте PostgreSQL в отдельном проекте Compose с помощью `docker compose -p rustapp-addon-restore -f compose.yaml run --rm db-setup`. Восстановите дамп до обновления в этот чистый том.
 

@@ -31,6 +31,7 @@ from app.models import (
     Player,
     PlayerPresence,
     RustAppRequest,
+    TelegramSubscription,
 )
 from app.services.dashboard.decisions import decision_details, decision_summary
 from app.services.dashboard.roster import STEAM_AVATAR_HOSTS, online_players
@@ -48,12 +49,20 @@ HEADERS = {
 }
 
 
-async def local_dashboard(request: Request) -> None:
+def public_dashboard(request: Request) -> bool:
+    return getattr(request.app.state, "dashboard_public", False)
+
+
+async def dashboard_access(request: Request) -> None:
+    if public_dashboard(request):
+        if request.method not in {"GET", "HEAD"}:
+            raise HTTPException(status_code=405, detail="Публичная панель доступна для просмотра")
+        return
     if request.url.hostname not in {"localhost", "127.0.0.1", "::1"}:
         raise HTTPException(status_code=403, detail="Панель доступна локально")
 
 
-router = APIRouter(dependencies=[Depends(local_dashboard)])
+router = APIRouter(dependencies=[Depends(dashboard_access)])
 
 
 @router.get("/ready", include_in_schema=False)
@@ -65,6 +74,7 @@ async def dashboard_ready(request: Request) -> dict[str, str]:
         async with sessions() as db:
             await db.execute(select(CombatDeath.event_id).limit(0))
             await db.execute(select(ModerationControl.poll_seconds).limit(0))
+            await db.execute(select(TelegramSubscription.dashboard_id).limit(0))
     except (OSError, SQLAlchemyError):
         raise HTTPException(
             status_code=503, detail="PostgreSQL или миграции пока недоступны", headers=HEADERS
@@ -221,7 +231,7 @@ async def access_decision(
                 decision.verdict = body.verdict
                 decision.verdict_note = body.note
                 decision.verdict_at = now_ms()
-            return decision_details(decision)
+            return decision_details(decision, public=public_dashboard(request))
     except (OSError, SQLAlchemyError):
         raise HTTPException(
             status_code=503, detail="PostgreSQL или миграции пока недоступны", headers=HEADERS
@@ -264,11 +274,20 @@ async def stream_snapshots(request: Request) -> AsyncIterator[str]:
 
 
 async def read_snapshot(request: Request) -> dict:
+    if public_dashboard(request):
+        return await request.app.state.dashboard_updates.public_snapshot(
+            lambda: query_snapshot(request)
+        )
+    return await query_snapshot(request)
+
+
+async def query_snapshot(request: Request) -> dict:
     sessions = request.app.state.dashboard_sessions
     if sessions is None:
         raise HTTPException(status_code=503, detail="PostgreSQL не настроена", headers=HEADERS)
     project = request.app.state.dashboard_project
     now = datetime.now(UTC)
+    public = public_dashboard(request)
     current_minute = now.replace(second=0, microsecond=0)
     first_minute = current_minute - timedelta(minutes=59)
     now_ms = int(now.timestamp() * 1000)
@@ -348,12 +367,32 @@ async def read_snapshot(request: Request) -> dict:
             ).all()
             enabled = await autoban_enabled(db, project)
             poll_seconds = await player_poll_seconds(db, project)
+            subscriber_fields = (TelegramSubscription.dashboard_id,)
+            if not public:
+                subscriber_fields += (
+                    TelegramSubscription.display_name,
+                    TelegramSubscription.subscribed_at,
+                )
+            subscribers = (
+                await db.execute(
+                    select(*subscriber_fields).order_by(TelegramSubscription.dashboard_id)
+                )
+            ).all()
     except (OSError, SQLAlchemyError):
         raise HTTPException(
             status_code=503, detail="PostgreSQL или миграции пока недоступны", headers=HEADERS
         ) from None
 
+    telegram_subscribers = (
+        [{"number": str(number)} for (number,) in subscribers]
+        if public
+        else [
+            {"number": str(number), "name": name, "since": since.isoformat()}
+            for number, name, since in subscribers
+        ]
+    )
     return {
+        "read_only": public,
         "project": project,
         "updated_at": now.isoformat(),
         "queue": counts[0],
@@ -369,4 +408,5 @@ async def read_snapshot(request: Request) -> dict:
         "poll_seconds": poll_seconds,
         "players": roster,
         "decisions": [decision_summary(decision) for decision in decisions],
+        "telegram_subscribers": telegram_subscribers,
     }
