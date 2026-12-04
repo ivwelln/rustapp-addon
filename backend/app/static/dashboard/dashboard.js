@@ -17,6 +17,7 @@ const verdicts = {
   inconclusive: "Недостаточно доказательств",
 };
 const evidenceTime = new Intl.DateTimeFormat("ru-RU", {dateStyle: "medium", timeStyle: "medium"});
+const calendarDate = new Intl.DateTimeFormat("ru-RU", {dateStyle: "medium"});
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const compactLayout = matchMedia("(max-width: 760px)");
 const rowMotion = {duration: 360, easing: "cubic-bezier(.22, 1, .36, 1)"};
@@ -31,6 +32,7 @@ let activeTab = "players";
 let presenceFilter = "all";
 let lastTableKey = null;
 let lastView = null;
+let lastSubscribersKey = null;
 
 function element(tag, content, className) {
   const node = document.createElement(tag);
@@ -399,15 +401,25 @@ function syncActivityRows(items, animate) {
 
 function renderActivity() {
   const players = activeTab === "players";
-  get("activity-title").textContent = players ? "Игроки на серверах" : "Решения модерации";
+  const telegram = activeTab === "telegram";
+  get("activity-title").textContent = telegram ? "Подписчики Telegram"
+    : players ? "Игроки на серверах" : "Решения модерации";
+  get("activity-table").hidden = telegram;
+  get("telegram-panel").hidden = !telegram || !snapshot;
   get("filters").hidden = !players;
-  get("search").placeholder = players ? "Имя или SteamID" : "Поиск по SteamID";
+  get("search").placeholder = telegram ? "Имя или номер подписки"
+    : players ? "Имя или SteamID" : "Поиск по SteamID";
   get("search").setAttribute("aria-label", get("search").placeholder);
+  const query = get("search").value.trim().toLocaleLowerCase("ru");
+  if (telegram) {
+    renderSubscribers(query);
+    get("roster-footer").hidden = true;
+    return;
+  }
   get("columns").closest("table").classList.toggle("roster", players);
   const headers = players
     ? ["Имя", "SteamID", "Белый список", "Провайдер", "Страна", "Часы за год", "K/D"]
     : ["SteamID", "Правило и основание", "Статус", "Срабатывание"];
-  const query = get("search").value.trim().toLocaleLowerCase("ru");
   const records = snapshot?.[activeTab].filter((record) => (
     (!players || presenceFilter === "all" || record.status === presenceFilter)
     && (record.steam_id.includes(query) || (players && record.name?.toLocaleLowerCase("ru").includes(query)))
@@ -453,6 +465,41 @@ function renderActivity() {
   if (snapshot && players) {
     get("visible-count").textContent = `Показано ${records.length} из ${snapshot.players.length}`;
   }
+}
+
+function renderSubscribers(query) {
+  const subscribers = snapshot?.telegram_subscribers ?? [];
+  const matches = subscribers.filter((record) => record.number.includes(query)
+    || record.name?.toLocaleLowerCase("ru").includes(query));
+  const total = get("telegram-total");
+  total.hidden = !subscribers.length;
+  total.textContent = query
+    ? `Показано ${number.format(matches.length)} из ${number.format(subscribers.length)}`
+    : `Активных подписок: ${number.format(subscribers.length)}`;
+  const key = JSON.stringify(matches);
+  if (key !== lastSubscribersKey) {
+    get("telegram-list").replaceChildren(...matches.map((record) => {
+      const item = element("li", "", "telegram-subscriber");
+      const name = record.name || `Подписка №${record.number}`;
+      const avatar = element("span", record.name ? Array.from(name)[0].toLocaleUpperCase("ru") : "↗",
+        "telegram-avatar");
+      avatar.setAttribute("aria-hidden", "true");
+      const identity = element("div", "", "telegram-identity");
+      identity.append(element("strong", name));
+      if (record.since) {
+        identity.append(element("span", `С ${calendarDate.format(new Date(record.since))}`));
+      }
+      item.append(avatar, identity);
+      return item;
+    }));
+    lastSubscribersKey = key;
+  }
+  const waiting = !snapshot && get("connection").dataset.state !== "error";
+  get("roster-loading").hidden = !waiting;
+  const empty = get("empty");
+  empty.hidden = waiting || matches.length > 0;
+  empty.textContent = !snapshot ? "Данные пока недоступны"
+    : query ? "Подписок по этому запросу нет" : "У бота пока нет подписчиков";
 }
 
 function renderChart() {

@@ -49,6 +49,7 @@
           <div class="switch" role="group" aria-label="Раздел">
             <button type="button" data-tab="players" aria-pressed="true">Игроки</button>
             <button type="button" data-tab="decisions" aria-pressed="false">Решения</button>
+            <button type="button" data-tab="telegram" aria-pressed="false">Telegram</button>
           </div>
         </div>
         <div class="table-tools">
@@ -60,9 +61,13 @@
           <input id="search" type="search" placeholder="Имя или SteamID" aria-label="Поиск игроков" autocapitalize="off" spellcheck="false">
         </div>
         <p id="whitelist-message" class="notice body-6" role="status" hidden></p>
-        <div class="table-scroll" tabindex="0" role="region" aria-label="Таблица мониторинга">
+        <div class="table-scroll" id="activity-table" tabindex="0" role="region" aria-label="Таблица мониторинга">
           <table role="table"><thead id="columns" role="rowgroup"></thead><tbody id="rows" role="rowgroup"></tbody></table>
         </div>
+        <section id="telegram-panel" class="telegram-panel" aria-label="Подписчики бота" hidden>
+          <p id="telegram-total" class="telegram-total" hidden></p>
+          <ul id="telegram-list" class="telegram-list"></ul>
+        </section>
         <div id="roster-loading" class="roster-loading" role="status" aria-label="Загружаем данные">
           <span></span><span></span><span></span>
         </div>

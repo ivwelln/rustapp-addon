@@ -31,6 +31,7 @@ from app.models import (
     Player,
     PlayerPresence,
     RustAppRequest,
+    TelegramSubscription,
 )
 from app.services.dashboard.decisions import decision_details, decision_summary
 from app.services.dashboard.roster import STEAM_AVATAR_HOSTS, online_players
@@ -65,6 +66,7 @@ async def dashboard_ready(request: Request) -> dict[str, str]:
         async with sessions() as db:
             await db.execute(select(CombatDeath.event_id).limit(0))
             await db.execute(select(ModerationControl.poll_seconds).limit(0))
+            await db.execute(select(TelegramSubscription.dashboard_id).limit(0))
     except (OSError, SQLAlchemyError):
         raise HTTPException(
             status_code=503, detail="PostgreSQL или миграции пока недоступны", headers=HEADERS
@@ -348,6 +350,15 @@ async def read_snapshot(request: Request) -> dict:
             ).all()
             enabled = await autoban_enabled(db, project)
             poll_seconds = await player_poll_seconds(db, project)
+            subscribers = (
+                await db.execute(
+                    select(
+                        TelegramSubscription.dashboard_id,
+                        TelegramSubscription.display_name,
+                        TelegramSubscription.subscribed_at,
+                    ).order_by(TelegramSubscription.dashboard_id)
+                )
+            ).all()
     except (OSError, SQLAlchemyError):
         raise HTTPException(
             status_code=503, detail="PostgreSQL или миграции пока недоступны", headers=HEADERS
@@ -369,4 +380,8 @@ async def read_snapshot(request: Request) -> dict:
         "poll_seconds": poll_seconds,
         "players": roster,
         "decisions": [decision_summary(decision) for decision in decisions],
+        "telegram_subscribers": [
+            {"number": str(number), "name": name, "since": since.isoformat()}
+            for number, name, since in subscribers
+        ],
     }

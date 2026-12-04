@@ -18,8 +18,9 @@ async def test_bot_registers_chat_from_telegram_and_stops_on_command():
     chat_id = uuid4().int % (2**40) + 1
     engine = create_async_engine(os.environ["MODERATION_TEST_DB_URL"])
     sessions = async_sessionmaker(engine)
-    commands = iter([(50, "/start invite"), (51, "/stop")])
+    commands = iter([(50, "/start invite"), (51, "/start"), (52, "/stop")])
     replies = []
+    subscription_keys = []
 
     async def telegram(request):
         method = request.url.path.rsplit("/", 1)[-1]
@@ -33,7 +34,11 @@ async def test_bot_registers_chat_from_telegram_and_stops_on_command():
             if update is None:
                 raise asyncio.CancelledError
             update_id, text = update
-            message = {"chat": {"id": chat_id, "type": "private"}, "text": text}
+            name = "Игрок" if update_id == 50 else "Новое имя"
+            message = {
+                "chat": {"id": chat_id, "type": "private", "first_name": name},
+                "text": text,
+            }
             return httpx2.Response(
                 200, json={"ok": True, "result": [{"update_id": update_id, "message": message}]}
             )
@@ -41,7 +46,10 @@ async def test_bot_registers_chat_from_telegram_and_stops_on_command():
         replies.append(payload["text"])
         async with sessions() as db:
             subscription = await db.get(TelegramSubscription, chat_id)
-            assert (subscription is not None) == (len(replies) == 1)
+            assert (subscription is not None) == (len(replies) < 3)
+            if subscription is not None:
+                subscription_keys.append((subscription.dashboard_id, subscription.subscribed_at))
+                assert subscription.display_name == ("Игрок" if len(replies) == 1 else "Новое имя")
         return httpx2.Response(200, json={"ok": True, "result": {"message_id": len(replies)}})
 
     try:
@@ -49,9 +57,9 @@ async def test_bot_registers_chat_from_telegram_and_stops_on_command():
             with pytest.raises(asyncio.CancelledError):
                 async with asyncio.timeout(5):
                     await listen(sessions, http, SecretStr("123:test-token"))
-        assert len(replies) == 2
+        assert len(replies) == 3 and subscription_keys[0] == subscription_keys[1]
         assert "Подписка включена" in replies[0]
-        assert "Подписка отключена" in replies[1]
+        assert "Подписка отключена" in replies[2]
     finally:
         async with sessions.begin() as db:
             await unsubscribe(db, chat_id)
