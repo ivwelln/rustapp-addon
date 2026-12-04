@@ -37,9 +37,12 @@ from app.services.moderation.collect import (
     fetch_profile,
 )
 from app.services.moderation.eligibility import (
+    KILL_PATTERNS,
     cached_project_ms,
     hours_proof_is_current,
     verify_ban_hours,
+    verify_ban_kd,
+    verify_solo_player,
 )
 from app.services.moderation.evaluate import PRIORITY, current_match, describe
 from app.services.moderation.facts import MINUTE
@@ -408,6 +411,14 @@ async def deliver(
                     reason,
                 )
                 return
+        if settings.protect_teamed_players and not verify_solo_player(row, details["player"]):
+            return
+        if (
+            settings.require_positive_kd
+            and pattern in KILL_PATTERNS
+            and not await verify_ban_kd(client, row, pattern, allowed[pattern])
+        ):
+            return
         # Ban history pagination can outlive a session. Refresh the client identity again
         # if the earlier profile is no longer recent, before claiming the decision.
         if time_ns() - profile_observed_at > 10_000_000_000:
@@ -421,6 +432,8 @@ async def deliver(
                 or profile.ip != target_ip
             ):
                 row.state = "cancelled"
+                return
+            if settings.protect_teamed_players and not verify_solo_player(row, details["player"]):
                 return
         live = live_playtime(details, hours_observed_at)
         if live is not None and not live.matches(current):

@@ -211,9 +211,24 @@ function renderDecision(record) {
   ]));
   if (record.eligibility) {
     const check = record.eligibility;
+    const cancellation = {
+      has_teammate: "RustApp подтвердил наличие тиммейта",
+      team_unavailable: "RustApp не подтвердил состав команды",
+      non_positive_kd: "Смертей столько же или больше, чем убийств",
+      combat_unavailable: "Не удалось подтвердить убийства и смерти за боевое окно",
+      stats_unavailable: "Годовая статистика RustApp недоступна",
+      incomplete_stats: "Годовая статистика RustApp неполная",
+      session_unavailable: "RustApp не подтвердил длительность текущей сессии",
+      protected: "Достигнут порог белого списка по часам",
+    };
+    const hours = check.project_ms != null ? number.format(check.project_ms / 3600000)
+      : ["stats_unavailable", "incomplete_stats"].includes(check.outcome) ? "Недостаточно данных" : null;
     body.append(factsList([
       ["Проверка допуска к бану", evidenceDate(check.checked_at)],
-      ["Часы RustApp за 365 дней", check.project_ms == null ? "Недостаточно данных" : number.format(check.project_ms / 3600000)],
+      ["Причина отмены", record.state === "cancelled" ? cancellation[check.outcome] : null],
+      ["Убийства / смерти", check.combat_kills == null ? null : `${check.combat_kills} / ${check.combat_deaths}`],
+      ["Окно подсчёта", check.combat_from == null ? null : `${evidenceDate(check.combat_from)} — ${evidenceDate(check.combat_to)}`],
+      ["Часы RustApp за 365 дней", hours],
       ["В том числе текущая сессия, ч", check.active_session_ms == null ? null : number.format(check.active_session_ms / 3600000)],
       ["Пиратский клиент подтверждён", check.pirated ? "Да" : null],
     ]));
