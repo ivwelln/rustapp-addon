@@ -121,11 +121,11 @@ function rosterRow(record) {
 
   const whitelist = element("td", "");
   const manual = record.whitelist_reason === "manual";
-  if (record.trusted && !manual) {
-    const icon = element("span", "✓", "trust");
+  if (snapshot.read_only || (record.trusted && !manual)) {
+    const icon = element("span", record.trusted ? "✓" : "—", "trust");
     icon.title = record.whitelist_reason === "license" ? "Белый список по лицензии"
       : record.whitelist_reason === "playtime" ? "Белый список по игровому времени"
-      : "В белом списке";
+      : record.trusted ? "В белом списке" : "Вне белого списка";
     icon.setAttribute("role", "img");
     icon.setAttribute("aria-label", icon.title);
     whitelist.append(icon);
@@ -273,7 +273,7 @@ function renderDecision(record) {
   }
   get("verdict").value = record.verdict || "";
   get("verdict-note").value = record.verdict_note || "";
-  get("decision-review").hidden = false;
+  get("decision-review").hidden = Boolean(snapshot?.read_only);
   decisionMessage(record.verdict_at ? `Сохранено ${evidenceDate(record.verdict_at)}` : "");
 }
 
@@ -539,6 +539,7 @@ function renderAutoban() {
   const button = get("autoban-toggle");
   state.textContent = enabled == null ? "…" : enabled ? "Включены" : "Выключены";
   state.dataset.enabled = enabled ?? "";
+  button.hidden = Boolean(snapshot?.read_only);
   button.textContent = autobanSaving ? "Сохраняем…" : enabled == null ? "Изменить"
     : enabled ? "Выключить" : "Включить";
   button.disabled = autobanSaving || enabled == null || get("connection").dataset.state !== "ok";
@@ -549,7 +550,7 @@ function dashboardConnected() {
 }
 
 async function changeWhitelist(steamId, enabled) {
-  if (!dashboardConnected() || whitelistSaving.has(steamId)) return;
+  if (!dashboardConnected() || snapshot?.read_only || whitelistSaving.has(steamId)) return;
   const message = get("whitelist-message");
   whitelistSaving.add(steamId);
   renderWhitelistActions();
@@ -581,8 +582,9 @@ function renderWhitelistActions() {
 function renderPollInterval() {
   const input = get("poll-seconds");
   const interval = snapshot?.poll_seconds;
+  get("poll-save").hidden = Boolean(snapshot?.read_only);
   if (!pollDirty && interval != null) input.value = interval;
-  input.disabled = pollSaving || interval == null || !dashboardConnected();
+  input.disabled = snapshot?.read_only || pollSaving || interval == null || !dashboardConnected();
   get("poll-save").disabled = input.disabled || !input.validity.valid
     || input.valueAsNumber === interval;
 }
@@ -645,6 +647,7 @@ get("autoban-toggle").addEventListener("click", async () => {
 function showSnapshot(data) {
   if (snapshot && data.updated_at < snapshot.updated_at) return;
   snapshot = data;
+  get("read-only").hidden = !data.read_only;
   snapshotReceivedAt = performance.now();
   const afk = data.players.filter((player) => player.status === "afk").length;
   const trusted = data.players.filter((player) => player.trusted).length;

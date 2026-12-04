@@ -75,7 +75,7 @@ def decision_summary(decision: Decision) -> dict:
     }
 
 
-def decision_details(decision: Decision) -> dict:
+def decision_details(decision: Decision, *, public: bool = False) -> dict:
     rules = []
     for code in PRIORITY:
         if code not in decision.matches:
@@ -103,6 +103,7 @@ def decision_details(decision: Decision) -> dict:
                         {
                             key: report.get(key)
                             for key in ("id", "at", "author", "reason", "kill_id", "delay_ms")
+                            if not public or key != "author"
                         }
                         for report in evidence.get("reports", [])
                     ],
@@ -115,7 +116,7 @@ def decision_details(decision: Decision) -> dict:
         "joined_at": decision.joined_at
         or decision.matches.get("P03", {}).get("evidence", {}).get("joined_at"),
         "reference_ban_id": decision.reference_ban_id,
-        "verdict_note": decision.verdict_note,
+        "verdict_note": None if public else decision.verdict_note,
         "eligibility": decision.eligibility,
         "verdict_at": decision.verdict_at,
         "rules": rules,

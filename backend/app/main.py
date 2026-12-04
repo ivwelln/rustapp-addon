@@ -13,17 +13,20 @@ from app.services.dashboard.updates import DashboardUpdates
 
 class DashboardSettings(DatabaseSettings):
     rustapp_project_id: int = Field(default=9867, gt=0)
+    dashboard_public: bool = False
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.dashboard_sessions = None
+    app.state.dashboard_public = False
     try:
         settings = DashboardSettings()
     except ValidationError:
         yield
     else:
         app.state.dashboard_project = settings.rustapp_project_id
+        app.state.dashboard_public = settings.dashboard_public
         async with open_database_sessions(settings) as sessions:
             app.state.dashboard_sessions = sessions
             app.state.dashboard_updates = DashboardUpdates()
