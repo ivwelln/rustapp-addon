@@ -110,7 +110,7 @@ button, .rustapp-player-link { transition: transform 300ms var(--curve); }
 .refresh:disabled { background: var(--control); color: var(--muted); border-color: var(--border); cursor: wait; }
 .notice { color: var(--error); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px 16px; margin-bottom: 16px; }
 .workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(272px, 304px); gap: 16px; align-items: start; }
-#workspace, #rules { scroll-margin-top: 80px; }
+#workspace, #summary, #rules { scroll-margin-top: 80px; }
 .sidebar { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .panel { min-width: 0; border-radius: 16px; border: 1px solid var(--border); background: var(--surface); }
 .metrics { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); overflow: clip; background: var(--border); gap: 1px; }
@@ -223,6 +223,7 @@ canvas { width: 100%; height: 100%; display: block; }
 .rules-list dt span { color: var(--accent); flex: none; font-variant-numeric: tabular-nums; }
 .rules-list dd { max-width: 680px; }
 .decision-link { border: 0; padding: 4px; background: none; border-radius: 4px; }
+.mobile-cell-label { display: none; }
 #decision-card { width: min(720px, calc(100% - 24px)); max-height: 90dvh; padding: 24px; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 16px; }
 #decision-card[open] { animation: decision-in .32s var(--curve) both; }
 @keyframes decision-in { from { opacity: 0; transform: translateY(8px); } }
@@ -240,17 +241,58 @@ canvas { width: 100%; height: 100%; display: block; }
   .sidebar { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (max-width: 760px) {
-  .shell { width: calc(100% - 32px); padding: 24px 0 48px; }
-  .intro h1 { font: 600 1.875rem/2.25rem var(--font); }
+  .shell { width: calc(100% - 24px); padding: 20px 0 48px; }
+  .topbar { top: max(6px, env(safe-area-inset-top)); margin-top: 8px; }
+  .bar-content { width: min(100%, 420px); justify-content: space-between; gap: 0; }
+  .bar-content a { min-height: 44px; padding: 4px 7px; }
+  .brand-logo { flex-basis: 26px; width: 26px; height: 26px; }
+  .intro { margin-bottom: 16px; }
+  .intro h1 { font: 600 clamp(1.65rem, 6vw, 2.25rem)/1.2 var(--font); }
   .sidebar { grid-template-columns: minmax(0, 1fr); }
   .activity .panel-head, .table-tools, .table-footer { padding-inline: 12px; }
-  .activity .panel-head, .table-tools { flex-wrap: wrap; }
-  .table-tools { padding-bottom: 8px; }
-  #search { width: 100%; }
-  table { min-width: 628px; }
-  .roster tr:not(.group-divider) > :is(th, td):first-child { position: sticky; left: 0; z-index: 1; border-right: 1px solid var(--border); }
-  .roster td:first-child { background: var(--surface); }
-  .roster tr:hover td:first-child { background: var(--control); }
+  .activity .panel-head, .table-tools { align-items: stretch; flex-direction: column; gap: 8px; }
+  .table-tools { padding-bottom: 12px; }
+  .switch button, .filters button { flex: 1 1 0; min-height: 44px; padding-inline: 6px; }
+  #search, #poll-seconds, #decision-review :is(select, textarea) { font-size: 1rem; }
+  #search { width: 100%; min-height: 44px; }
+  .interval-controls input { min-height: 44px; }
+  :is(.refresh, .whitelist-action, .decision-link, .rustapp-player-link) {
+    min-width: 44px; min-height: 44px;
+  }
+  .table-scroll { max-height: none; overflow: visible; }
+  .table-scroll table, .table-scroll tbody { display: block; }
+  .table-scroll thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .table-scroll tr {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: center; gap: 6px 10px; padding: 10px 12px; border-top: 1px solid var(--border);
+  }
+  .table-scroll td {
+    display: block; min-width: 0; padding: 0; border: 0;
+    overflow-wrap: anywhere; text-align: start; white-space: normal;
+  }
+  .table-scroll .roster td:first-child { min-width: 0; grid-column: 1 / span 2; }
+  .roster td:nth-child(2) { grid-row: 2; grid-column: 1 / span 2; }
+  .roster td:nth-child(3) { grid-row: 1; grid-column: 3; justify-self: end; }
+  .roster td:nth-child(4) { grid-row: 4; grid-column: 1 / span 2; max-width: none; }
+  .roster td:nth-child(5) { grid-row: 4; grid-column: 3; }
+  .roster td:nth-child(6) { grid-row: 3; grid-column: 1; }
+  .table-scroll .roster td:nth-child(7) { grid-row: 3; grid-column: 2; text-align: start; }
+  .table-scroll .roster tr.group-divider td { grid-column: 1 / -1; background: none; }
+  .table-scroll .roster tr.group-divider { background: var(--control); }
+  .table-scroll .roster tr[data-priority="true"] { background: var(--priority-row); box-shadow: inset 3px 0 var(--error); }
+  .table-scroll .roster tr[data-priority="true"] td { background: none; box-shadow: none; }
+  .table-scroll table:not(.roster) td:nth-child(2) { grid-row: 1; grid-column: 1 / -1; }
+  .table-scroll table:not(.roster) td:nth-child(1) { grid-row: 2; grid-column: 1 / -1; }
+  .table-scroll table:not(.roster) td:nth-child(3) { grid-column: 1 / span 2; }
+  .table-scroll table:not(.roster) td:nth-child(4) { grid-column: 3; }
+  .mobile-cell-label { display: block; color: var(--muted); font: 400 .6875rem/1rem var(--font); }
+  .player-name-line { gap: 0; }
+  .player-name { white-space: normal; overflow-wrap: anywhere; }
+  .steam { user-select: all; }
+  #decision-card { width: calc(100% - 16px); max-height: 93dvh; padding: 12px; }
+  #decision-card > .panel-head { position: sticky; top: -12px; padding: 6px 0; background: var(--surface); z-index: 1; }
+  .evidence-facts { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  #decision-review :is(select, textarea, button) { width: 100%; }
   .rules-list div { grid-template-columns: minmax(0,1fr); gap: 4px; }
   .rules-guide { margin-top: 40px; }
 }

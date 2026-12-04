@@ -18,6 +18,7 @@ const verdicts = {
 };
 const evidenceTime = new Intl.DateTimeFormat("ru-RU", {dateStyle: "medium", timeStyle: "medium"});
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const compactLayout = matchMedia("(max-width: 760px)");
 const rowMotion = {duration: 360, easing: "cubic-bezier(.22, 1, .36, 1)"};
 const rowContents = new WeakMap();
 let snapshot = null;
@@ -47,6 +48,18 @@ function badge(status) {
 
 function valueCell(value) {
   return element("td", value ?? "—", value == null ? "placeholder" : "");
+}
+
+function labelCells(row, labels) {
+  row.setAttribute("role", "row");
+  for (const [index, cell] of Array.from(row.cells).entries()) {
+    cell.setAttribute("role", "cell");
+    if (labels[index]) {
+      const label = element("span", labels[index], "mobile-cell-label");
+      label.setAttribute("aria-hidden", "true");
+      cell.prepend(label);
+    }
+  }
 }
 
 function rosterRow(record) {
@@ -153,6 +166,7 @@ function rosterRow(record) {
   if (record.trained) playtime.title += " Исследовательский срез готов.";
   row.append(identity, element("td", record.steam_id, "steam"), whitelist,
     valueCell(record.provider || null), country, playtime, combat);
+  labelCells(row, [null, null, null, "Провайдер", "Страна", "Часы за год", "K/D"]);
   return row;
 }
 
@@ -170,6 +184,7 @@ function decisionRow(record) {
   if (record.verdict) status.append(element("span", verdicts[record.verdict], "detail"));
   row.append(element("td", record.steam_id, "steam"), explanation, status,
     valueCell(record.at ? dateTime.format(record.at) : null));
+  labelCells(row, [null, null, null, "Срабатывание"]);
   return row;
 }
 
@@ -343,6 +358,7 @@ function syncActivityRows(items, animate) {
         const title = element("td", "Белый список");
         title.colSpan = 7;
         row.append(title);
+        labelCells(row, []);
       } else {
         row = activeTab === "players" ? rosterRow(record) : decisionRow(record);
       }
@@ -401,9 +417,11 @@ function renderActivity() {
   if (currentKey !== lastTableKey) {
     if (lastView?.tab !== activeTab) {
       const heading = element("tr", "");
+      heading.setAttribute("role", "row");
       for (const title of headers) {
         const cell = element("th", title);
         cell.scope = "col";
+        cell.setAttribute("role", "columnheader");
         heading.append(cell);
       }
       get("columns").replaceChildren(heading);
@@ -417,7 +435,8 @@ function renderActivity() {
       }
       items.push({key: players ? `player:${record.steam_id}` : `decision:${record.id}`, record});
     }
-    const animate = !reducedMotion.matches && (lastView?.key === viewKey || !get("rows").hasChildNodes());
+    const animate = !reducedMotion.matches && !compactLayout.matches
+      && (lastView?.key === viewKey || !get("rows").hasChildNodes());
     syncActivityRows(items, animate);
     lastTableKey = currentKey;
     lastView = {key: viewKey, tab: activeTab};
