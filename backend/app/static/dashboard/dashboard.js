@@ -32,6 +32,7 @@ let activeTab = "players";
 let lastTableKey = null;
 let lastView = null;
 let lastSubscribersKey = null;
+let lastDecisionsKey = null;
 
 function element(tag, content, className) {
   const node = document.createElement(tag);
@@ -355,35 +356,37 @@ function updateCheckTimers() {
   }
 }
 
-function syncActivityRows(items, animate) {
-  const body = get("rows");
+function rosterTableRow({record, divider}) {
+  if (!divider) return rosterRow(record);
+  const row = element("tr", "", "group-divider");
+  const title = element("td", "Белый список");
+  title.colSpan = 7;
+  row.append(title);
+  labelCells(row, []);
+  return row;
+}
+
+function syncActivityRows(body, items, createRow, animate = false) {
   const current = new Map(Array.from(body.rows, (row) => [row.dataset.key, row]));
-  const focusedKey = document.activeElement.closest("#rows tr")?.dataset.key;
+  const focusedKey = body.contains(document.activeElement)
+    ? document.activeElement.closest("tr")?.dataset.key : null;
   const positions = new Map();
   if (animate) {
     for (const [key, row] of current) positions.set(key, row.getBoundingClientRect().top);
   }
-  const rows = items.map(({key, record, divider}) => {
+  const rows = items.map((item) => {
+    const {key, record} = item;
     const signature = JSON.stringify({...record, checked_at: null});
     let row = current.get(key);
     current.delete(key);
     if (!row || rowContents.get(row) !== signature) {
       row?.remove();
-      if (divider) {
-        row = element("tr", "", "group-divider");
-        const title = element("td", "Белый список");
-        title.colSpan = 7;
-        row.append(title);
-        labelCells(row, []);
-      } else {
-        row = activeTab === "players" ? rosterRow(record) : decisionRow(record);
-      }
+      row = createRow(item);
       row.dataset.key = key;
       rowContents.set(row, signature);
     }
-    if (activeTab === "players" && !divider) {
-      row.querySelector(".check-age").dataset.checkedAt = record.checked_at ?? "";
-    }
+    const timer = row.querySelector(".check-age");
+    if (timer) timer.dataset.checkedAt = record.checked_at ?? "";
     return row;
   });
   for (const row of current.values()) row.remove();
@@ -414,14 +417,11 @@ function syncActivityRows(items, animate) {
 }
 
 function renderActivity() {
-  const players = activeTab === "players";
   const telegram = activeTab === "telegram";
-  get("activity-title").textContent = telegram ? "Подписчики Telegram"
-    : players ? "Игроки на серверах" : "Решения модерации";
+  get("activity-title").textContent = telegram ? "Подписчики Telegram" : "Игроки на серверах";
   get("activity-table").hidden = telegram;
   get("telegram-panel").hidden = !telegram || !snapshot;
-  get("search").placeholder = telegram ? "Имя или номер подписки"
-    : players ? "Имя или SteamID" : "Поиск по SteamID";
+  get("search").placeholder = telegram ? "Имя или номер подписки" : "Имя или SteamID";
   get("search").setAttribute("aria-label", get("search").placeholder);
   const query = get("search").value.trim().toLocaleLowerCase("ru");
   if (telegram) {
@@ -429,53 +429,54 @@ function renderActivity() {
     get("roster-footer").hidden = true;
     return;
   }
-  get("columns").closest("table").classList.toggle("roster", players);
-  const headers = players
-    ? ["Имя", "SteamID", "Белый список", "Провайдер", "Страна", "Часы за год", "K/D"]
-    : ["SteamID", "Правило и основание", "Статус", "Срабатывание"];
-  const records = snapshot?.[activeTab].filter((record) => record.steam_id.includes(query)
-    || (players && record.name?.toLocaleLowerCase("ru").includes(query))) || [];
-  const viewKey = JSON.stringify([snapshot?.project, activeTab, query]);
+  const records = snapshot?.players.filter((record) => record.steam_id.includes(query)
+    || record.name?.toLocaleLowerCase("ru").includes(query)) ?? [];
+  const viewKey = JSON.stringify([snapshot?.project, query]);
   const currentKey = JSON.stringify([viewKey, records]);
   if (currentKey !== lastTableKey) {
-    if (lastView?.tab !== activeTab) {
-      const heading = element("tr", "");
-      heading.setAttribute("role", "row");
-      for (const title of headers) {
-        const cell = element("th", title);
-        cell.scope = "col";
-        cell.setAttribute("role", "columnheader");
-        heading.append(cell);
-      }
-      get("columns").replaceChildren(heading);
-    }
     const items = [];
-    let showDivider = players && records.some((record) => !record.trusted);
+    let showDivider = records.some((record) => !record.trusted);
     for (const record of records) {
       if (showDivider && record.trusted) {
         items.push({key: "whitelist", divider: true});
         showDivider = false;
       }
-      items.push({key: players ? `player:${record.steam_id}` : `decision:${record.id}`, record});
+      items.push({key: record.steam_id, record});
     }
+    const body = get("rows");
     const animate = !reducedMotion.matches && !compactLayout.matches
-      && (lastView?.key === viewKey || !get("rows").hasChildNodes());
-    syncActivityRows(items, animate);
+      && (lastView === viewKey || !body.hasChildNodes());
+    syncActivityRows(body, items, rosterTableRow, animate);
     lastTableKey = currentKey;
-    lastView = {key: viewKey, tab: activeTab};
+    lastView = viewKey;
   }
-  if (players) updateCheckTimers();
+  updateCheckTimers();
   const empty = get("empty");
   const waiting = !snapshot && get("connection").dataset.state !== "error";
   get("roster-loading").hidden = !waiting;
   empty.hidden = waiting || records.length > 0;
   empty.textContent = !snapshot ? "Данные пока недоступны"
-    : query ? "Записей по этому запросу нет"
-      : players ? "На серверах сейчас нет игроков" : "Решений модерации пока нет";
-  get("roster-footer").hidden = !players || !snapshot;
-  if (snapshot && players) {
+    : query ? "Игроки по этому запросу не найдены" : "На серверах сейчас нет игроков";
+  get("roster-footer").hidden = !snapshot;
+  if (snapshot) {
     get("visible-count").textContent = `Показано ${records.length} из ${snapshot.players.length}`;
   }
+}
+
+function renderDecisions() {
+  const query = get("decision-search").value.trim();
+  const records = snapshot?.decisions.filter((record) => record.steam_id.includes(query)) ?? [];
+  const key = JSON.stringify(records);
+  if (key !== lastDecisionsKey) {
+    const items = records.map((record) => ({key: String(record.id), record}));
+    syncActivityRows(get("decision-rows"), items, ({record}) => decisionRow(record));
+    lastDecisionsKey = key;
+  }
+  const empty = get("decision-empty");
+  const waiting = !snapshot && get("connection").dataset.state !== "error";
+  empty.hidden = records.length > 0;
+  empty.textContent = waiting ? "Ожидаем данные…" : !snapshot ? "Данные пока недоступны"
+    : query ? "Решения по этому SteamID не найдены" : "Решений модерации пока нет";
 }
 
 function renderSubscribers(query) {
@@ -712,6 +713,7 @@ function showSnapshot(data) {
   get("updated").textContent = `Обновлено в ${clock.format(new Date(data.updated_at))}`;
   renderChart();
   renderActivity();
+  renderDecisions();
   renderWhitelistActions();
   renderPollInterval();
 }
@@ -725,7 +727,10 @@ function setConnection(state, label, message = "") {
   renderAutoban();
   renderPollInterval();
   renderWhitelistActions();
-  if (!snapshot) renderActivity();
+  if (!snapshot) {
+    renderActivity();
+    renderDecisions();
+  }
 }
 
 const events = new EventSource("/api/dashboard/events");
@@ -751,6 +756,7 @@ for (const button of document.querySelectorAll("[data-tab]")) {
   });
 }
 get("search").addEventListener("input", renderActivity);
+get("decision-search").addEventListener("input", renderDecisions);
 window.setInterval(updateCheckTimers, 1000);
 window.addEventListener("resize", renderChart);
 renderActivity();

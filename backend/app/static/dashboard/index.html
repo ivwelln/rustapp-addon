@@ -40,6 +40,7 @@
             <span id="connection-label">Подключение</span>
           </p>
         </div>
+        <a class="caption-2 section-link" href="#decisions">Решения модерации</a>
       </div>
     </div>
     <p id="error" class="notice body-6" role="status" hidden></p>
@@ -61,7 +62,6 @@
           <div><h2 id="activity-title">Игроки на серверах</h2><p id="updated">Ожидаем данные</p></div>
           <div class="switch" role="group" aria-label="Раздел">
             <button type="button" data-tab="players" aria-pressed="true">Игроки</button>
-            <button type="button" data-tab="decisions" aria-pressed="false">Решения</button>
             <button type="button" data-tab="telegram" aria-pressed="false">Telegram</button>
           </div>
         </div>
@@ -70,7 +70,13 @@
         </div>
         <p id="whitelist-message" class="notice body-6" role="status" hidden></p>
         <div class="table-scroll" id="activity-table" tabindex="0" role="region" aria-label="Таблица мониторинга">
-          <table role="table"><thead id="columns" role="rowgroup"></thead><tbody id="rows" role="rowgroup"></tbody></table>
+          <table class="roster" role="table">
+            <thead role="rowgroup"><tr role="row">
+              <th scope="col">Имя</th><th scope="col">SteamID</th><th scope="col">Белый список</th>
+              <th scope="col">Провайдер</th><th scope="col">Страна</th><th scope="col">Часы за год</th><th scope="col">K/D</th>
+            </tr></thead>
+            <tbody id="rows" role="rowgroup"></tbody>
+          </table>
         </div>
         <section id="telegram-panel" class="telegram-panel" aria-label="Подписчики бота" hidden>
           <p id="telegram-total" class="telegram-total" hidden></p>
@@ -135,6 +141,21 @@
         </section>
       </aside>
     </div>
+    <section class="panel activity dashboard-section" id="decisions" aria-labelledby="decisions-title">
+      <div class="panel-head"><h2 id="decisions-title">Решения модерации</h2></div>
+      <div class="table-tools">
+        <input class="dashboard-search" id="decision-search" type="search" placeholder="SteamID" aria-label="Поиск решений по SteamID" autocapitalize="off" spellcheck="false">
+      </div>
+      <div class="table-scroll" tabindex="0" role="region" aria-label="Таблица решений модерации">
+        <table role="table">
+          <thead role="rowgroup"><tr role="row">
+            <th scope="col">SteamID</th><th scope="col">Правило и основание</th><th scope="col">Статус</th><th scope="col">Срабатывание</th>
+          </tr></thead>
+          <tbody id="decision-rows" role="rowgroup"></tbody>
+        </table>
+      </div>
+      <p id="decision-empty" class="table-empty">Ожидаем данные…</p>
+    </section>
     <section class="rules-guide" id="rules" aria-labelledby="rules-title">
       <h2 id="rules-title">Правила модерации</h2>
       <p class="body-6">Пороги по умолчанию для пиратских аккаунтов вне белого списка.</p>
