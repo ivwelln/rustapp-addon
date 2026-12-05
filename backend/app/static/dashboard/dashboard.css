@@ -113,6 +113,13 @@ button, .rustapp-player-link { transition: transform 300ms var(--curve); }
 #workspace, #summary, #rules { scroll-margin-top: 80px; }
 .sidebar { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .panel { min-width: 0; border-radius: 16px; border: 1px solid var(--border); background: var(--surface); }
+.project-overview { margin-bottom: 16px; padding: 16px; }
+.project-facts {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 128px), 1fr));
+  gap: 12px 16px; margin-top: 8px;
+}
+.project-facts dd { color: var(--text); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.project-status { margin-top: 8px; color: var(--muted); }
 .metrics { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); overflow: clip; background: var(--border); gap: 1px; }
 .metric { display: flex; flex-direction: column; align-items: start; gap: 4px; padding: 12px; background: var(--surface); }
 .metric h2 { font: 600 .75rem/1rem var(--font); color: var(--muted); }

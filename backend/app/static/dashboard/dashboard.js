@@ -659,6 +659,43 @@ get("autoban-toggle").addEventListener("click", async () => {
   }
 });
 
+const projectDate = new Intl.DateTimeFormat("ru-RU", {dateStyle: "medium"});
+const projectDateTime = new Intl.DateTimeFormat("ru-RU", {dateStyle: "medium", timeStyle: "short"});
+
+function projectFact(field, value) {
+  get(`project-${field}`).textContent = value ?? "";
+  get(`project-${field}-row`).hidden = value == null;
+}
+
+function formatQuota(used, limit) {
+  if (used == null) return limit == null ? null : `До ${number.format(limit)}`;
+  return limit == null ? number.format(used) : `${number.format(used)} из ${number.format(limit)}`;
+}
+
+function renderProject(data) {
+  const {profile, court, tariff: subscription} = data.project_details ?? {};
+  const {tariff, tariff_project_usage: usage} = subscription ?? {};
+  get("project-meta").textContent = profile?.name ?? `Проект №${data.project}`;
+  const hasDetails = Boolean(court || tariff);
+  get("project-facts").hidden = !hasDetails;
+  const tier = tariff?.tier;
+  const plan = tier ? tier[0].toLocaleUpperCase("ru") + tier.slice(1) : null;
+  projectFact("plan", subscription?.is_trial ? `${plan} · пробный` : plan);
+  projectFact("expiry", subscription?.active_until ? projectDateTime.format(subscription.active_until) : null);
+  projectFact("players", formatQuota(usage?.players_db, tariff?.players_limit));
+  projectFact("quota", formatQuota(usage?.servers_db, tariff?.servers_limit));
+  projectFact("servers", court ? number.format(court.servers) : null);
+  projectFact("created", court ? projectDate.format(court.created_at) : null);
+  const status = get("project-status");
+  if (subscription) {
+    const updated = projectDateTime.format(new Date(subscription.fetched_at));
+    status.textContent = `Последняя проверка тарифа ${updated}`;
+    if (usage) status.textContent += ` · Использование на ${projectDateTime.format(usage.updated_at)}`;
+  } else {
+    status.textContent = hasDetails ? "Тариф пока недоступен" : "Сведения о проекте пока недоступны";
+  }
+}
+
 function showSnapshot(data) {
   if (snapshot && data.updated_at < snapshot.updated_at) return;
   snapshot = data;
@@ -675,7 +712,7 @@ function showSnapshot(data) {
   get("requests").textContent = number.format(data.requests_hour);
   get("stored-players").textContent = data.storage ? number.format(data.storage.players) : "—";
   get("stored-kills").textContent = data.storage ? number.format(data.storage.kills) : "—";
-  get("project-meta").textContent = `Проект №${data.project}`;
+  renderProject(data);
   get("updated").textContent = `Обновлено в ${clock.format(new Date(data.updated_at))}`;
   renderChart();
   renderActivity();

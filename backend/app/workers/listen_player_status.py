@@ -54,6 +54,7 @@ from app.schemas.rustapp.realtime import (
 )
 from app.services.rustapp.player_sessions import PlayerSessionTracker
 from app.services.rustapp.player_snapshots import save_player_snapshot
+from app.services.rustapp.project_snapshots import monitor_project_snapshots
 
 logger = logging.getLogger(__name__)
 
@@ -407,6 +408,7 @@ async def run_listener() -> int:
         asyncio.TaskGroup() as tasks,
     ):
         core_client = RustAppClient(http)
+        court_client = RustAppClient(court_http)
 
         token_request_lock = asyncio.Lock()
         loop = asyncio.get_running_loop()
@@ -456,7 +458,7 @@ async def run_listener() -> int:
         )
         status_events = PlayerStatusEvents(
             stopped,
-            court_client=RustAppClient(court_http),
+            court_client=court_client,
             db_sessions=db_sessions,
             project_id=settings.rustapp_project_id,
             tasks=tasks,
@@ -467,6 +469,11 @@ async def run_listener() -> int:
             events=ReportEvents(db_sessions, settings.rustapp_project_id),
         )
         heartbeat = tasks.create_task(status_events.monitor_connection(client))
+        project_monitor = tasks.create_task(
+            monitor_project_snapshots(
+                db_sessions, settings.rustapp_project_id, core_client, court_client
+            )
+        )
 
         try:
             await client.connect()
@@ -478,6 +485,7 @@ async def run_listener() -> int:
             logger.error("Слушатель RustApp завершился: %s", type(exc).__name__)
         finally:
             heartbeat.cancel()
+            project_monitor.cancel()
             status_events.cancel_snapshot()
             await client.disconnect()
             await status_events.clear_presence()
