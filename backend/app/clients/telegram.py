@@ -37,7 +37,7 @@ async def request(http: httpx2.AsyncClient, token: SecretStr, method: str, **pay
     delay = max(30, retry_after) if type(retry_after) is int else 30
     status = response.status_code
     reason = "Некорректный ответ Telegram" if response.is_success else f"HTTP {status}"
-    unavailable = method == "sendMessage" and (
+    unavailable = method in {"sendMessage", "getChat"} and (
         status == 403
         or (
             status == 400
@@ -76,6 +76,13 @@ async def get_bot_username(http: httpx2.AsyncClient, token: SecretStr) -> str:
     if isinstance(result, dict) and isinstance(result.get("username"), str):
         return result["username"].casefold()
     raise TelegramError("Некорректный ответ Telegram на getMe")
+
+
+async def get_chat(http: httpx2.AsyncClient, token: SecretStr, chat_id: int) -> dict:
+    result = await request(http, token, "getChat", chat_id=chat_id)
+    if isinstance(result, dict) and result.get("id") == chat_id:
+        return result
+    raise TelegramError("Некорректный ответ Telegram на getChat")
 
 
 async def get_update(http: httpx2.AsyncClient, token: SecretStr, offset: int | None) -> dict | None:

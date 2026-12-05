@@ -10,7 +10,7 @@ from app.core.config import DatabaseSettings, TelegramSettings
 from app.core.logging import configure_console_logging
 from app.db.session import open_database_sessions
 from app.services.moderation.notifications import send_next_notification
-from app.services.moderation.subscriptions import handle_subscription
+from app.services.moderation.subscriptions import handle_subscription, sync_subscriber_names
 
 logger = logging.getLogger(__name__)
 POLL_SECONDS = 3
@@ -71,6 +71,7 @@ async def run() -> None:
         logger.info("Telegram: подписки и отправка уведомлений об автобанах запущены")
         tasks.create_task(listen(sessions, poll_http, token))
         tasks.create_task(dispatch(sessions, send_http, token))
+        tasks.create_task(sync_subscriber_names(sessions, send_http, token))
 
 
 if __name__ == "__main__":

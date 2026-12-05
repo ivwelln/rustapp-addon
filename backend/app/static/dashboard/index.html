@@ -41,6 +41,7 @@
           </p>
         </div>
         <a class="caption-2 section-link" href="#decisions">Решения модерации</a>
+        <a class="caption-2 section-link" href="#subscriptions">Подписчики Telegram</a>
       </div>
     </div>
     <p id="error" class="notice body-6" role="status" hidden></p>
@@ -60,10 +61,6 @@
       <section class="panel activity" aria-labelledby="activity-title">
         <div class="panel-head">
           <div><h2 id="activity-title">Игроки на серверах</h2><p id="updated">Ожидаем данные</p></div>
-          <div class="switch" role="group" aria-label="Раздел">
-            <button type="button" data-tab="players" aria-pressed="true">Игроки</button>
-            <button type="button" data-tab="telegram" aria-pressed="false">Telegram</button>
-          </div>
         </div>
         <div class="table-tools">
           <input id="search" type="search" placeholder="Имя или SteamID" aria-label="Поиск игроков" autocapitalize="off" spellcheck="false">
@@ -78,10 +75,6 @@
             <tbody id="rows" role="rowgroup"></tbody>
           </table>
         </div>
-        <section id="telegram-panel" class="telegram-panel" aria-label="Подписчики бота" hidden>
-          <p id="telegram-total" class="telegram-total" hidden></p>
-          <ul id="telegram-list" class="telegram-list"></ul>
-        </section>
         <div id="roster-loading" class="roster-loading" role="status" aria-label="Загружаем данные">
           <span></span><span></span><span></span>
         </div>
@@ -155,6 +148,16 @@
         </table>
       </div>
       <p id="decision-empty" class="table-empty">Ожидаем данные…</p>
+    </section>
+    <section class="panel activity dashboard-section" id="subscriptions" aria-labelledby="subscriptions-title">
+      <div class="panel-head">
+        <div><h2 id="subscriptions-title">Подписчики Telegram</h2><p id="telegram-total" hidden></p></div>
+      </div>
+      <div class="table-tools">
+        <input class="dashboard-search" id="telegram-search" type="search" placeholder="Имя или номер подписки" aria-label="Поиск подписчиков" autocapitalize="off" spellcheck="false">
+      </div>
+      <ul id="telegram-list" class="telegram-list"></ul>
+      <p id="telegram-empty" class="table-empty">Ожидаем данные…</p>
     </section>
     <section class="rules-guide" id="rules" aria-labelledby="rules-title">
       <h2 id="rules-title">Правила модерации</h2>

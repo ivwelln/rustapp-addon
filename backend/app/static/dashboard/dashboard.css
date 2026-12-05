@@ -46,7 +46,7 @@
 .title-3, .sidebar h2, .archive-totals dd { font: 500 1rem/1.5rem var(--font); }
 .body-4, .player-name, .rules-list dt { font: 600 .875rem/1.25rem var(--font); }
 .body-6, table, .table-empty, .rules-list dd, #decision-card { font: 400 .875rem/1.25rem var(--font); }
-.button-sm, .refresh, .switch button { font: 600 .875rem/1.25rem var(--font); }
+.button-sm, .refresh { font: 600 .875rem/1.25rem var(--font); }
 .caption-1 { font: 500 .875rem/1.25rem var(--font); }
 .caption-2 { font: 400 .875rem/1.25rem var(--font); }
 .caption-3, th, .metric h2, .report-count { font: 600 .75rem/1rem var(--font); }
@@ -113,6 +113,7 @@ button, .rustapp-player-link { transition: transform 300ms var(--curve); }
 #workspace, #summary, #rules, .dashboard-section { scroll-margin-top: 80px; }
 .dashboard-section { margin-top: 16px; }
 .section-link { display: inline-block; margin-top: 8px; color: var(--accent); }
+.section-link + .section-link { margin-inline-start: 12px; }
 .sidebar { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .panel { min-width: 0; border-radius: 16px; border: 1px solid var(--border); background: var(--surface); }
 .project-overview { margin-bottom: 16px; padding: 16px; }
@@ -142,10 +143,6 @@ p, .metric p, .detail, .table-footer, .traffic-total span, .axis, .archive-total
 .activity .panel-head, .table-tools, .table-footer { padding: 12px 16px; }
 .panel-head p { margin-top: 4px; }
 .table-tools { padding-top: 0; }
-.switch { display: flex; gap: 4px; align-items: center; }
-.switch button { padding: 8px 12px; border: 0; border-radius: 8px; white-space: nowrap; color: var(--muted); background: var(--control); }
-.switch button:hover { background: var(--raised); color: var(--text); }
-.switch button[aria-pressed="true"] { color: var(--accent-text); background: var(--accent); }
 #search, .dashboard-search, #decision-review :is(select, textarea) {
   padding: 8px 12px; border: 1px solid var(--field); border-radius: 8px;
   color: var(--text); background: var(--control); font: 400 .875rem/1.25rem var(--font);
@@ -232,12 +229,11 @@ canvas { width: 100%; height: 100%; display: block; }
 .rules-list dd { max-width: 680px; }
 .decision-link { border: 0; padding: 4px; background: none; border-radius: 4px; }
 .mobile-cell-label { display: none; }
-.telegram-panel { border-top: 1px solid var(--border); padding: 0 16px 16px; }
-.telegram-total { padding: 12px 0; font: 500 .8125rem/1.25rem var(--font); }
 .telegram-list {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 232px), 1fr));
   gap: 8px; padding: 0; margin: 0; list-style: none;
 }
+.telegram-list:not(:empty) { padding: 0 16px 16px; }
 .telegram-subscriber {
   min-width: 0; display: flex; align-items: center; gap: 10px; padding: 10px;
   border: 1px solid var(--border); border-radius: 9px; background: var(--control);
@@ -277,8 +273,7 @@ canvas { width: 100%; height: 100%; display: block; }
   .activity .panel-head, .table-tools, .table-footer { padding-inline: 12px; }
   .activity .panel-head, .table-tools { align-items: stretch; flex-direction: column; gap: 8px; }
   .table-tools { padding-bottom: 12px; }
-  .telegram-panel { padding-inline: 12px; }
-  .switch button { flex: 1 1 0; min-height: 44px; padding-inline: 6px; }
+  .telegram-list:not(:empty) { padding-inline: 12px; }
   #search, .dashboard-search, #poll-seconds, #decision-review :is(select, textarea) { font-size: 1rem; }
   #search, .dashboard-search { width: 100%; min-height: 44px; }
   .interval-controls input { min-height: 44px; }

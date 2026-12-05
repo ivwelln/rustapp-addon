@@ -28,7 +28,6 @@ let autobanSaving = false;
 let pollSaving = false;
 let pollDirty = false;
 const whitelistSaving = new Set();
-let activeTab = "players";
 let lastTableKey = null;
 let lastView = null;
 let lastSubscribersKey = null;
@@ -416,19 +415,8 @@ function syncActivityRows(body, items, createRow, animate = false) {
   }
 }
 
-function renderActivity() {
-  const telegram = activeTab === "telegram";
-  get("activity-title").textContent = telegram ? "Подписчики Telegram" : "Игроки на серверах";
-  get("activity-table").hidden = telegram;
-  get("telegram-panel").hidden = !telegram || !snapshot;
-  get("search").placeholder = telegram ? "Имя или номер подписки" : "Имя или SteamID";
-  get("search").setAttribute("aria-label", get("search").placeholder);
+function renderRoster() {
   const query = get("search").value.trim().toLocaleLowerCase("ru");
-  if (telegram) {
-    renderSubscribers(query);
-    get("roster-footer").hidden = true;
-    return;
-  }
   const records = snapshot?.players.filter((record) => record.steam_id.includes(query)
     || record.name?.toLocaleLowerCase("ru").includes(query)) ?? [];
   const viewKey = JSON.stringify([snapshot?.project, query]);
@@ -479,7 +467,8 @@ function renderDecisions() {
     : query ? "Решения по этому SteamID не найдены" : "Решений модерации пока нет";
 }
 
-function renderSubscribers(query) {
+function renderSubscribers() {
+  const query = get("telegram-search").value.trim().toLocaleLowerCase("ru");
   const subscribers = snapshot?.telegram_subscribers ?? [];
   const matches = subscribers.filter((record) => record.number.includes(query)
     || record.name?.toLocaleLowerCase("ru").includes(query));
@@ -506,12 +495,11 @@ function renderSubscribers(query) {
     }));
     lastSubscribersKey = key;
   }
+  const empty = get("telegram-empty");
   const waiting = !snapshot && get("connection").dataset.state !== "error";
-  get("roster-loading").hidden = !waiting;
-  const empty = get("empty");
-  empty.hidden = waiting || matches.length > 0;
-  empty.textContent = !snapshot ? "Данные пока недоступны"
-    : query ? "Подписок по этому запросу нет" : "У бота пока нет подписчиков";
+  empty.hidden = matches.length > 0;
+  empty.textContent = waiting ? "Ожидаем данные…" : !snapshot ? "Данные пока недоступны"
+    : query ? "Подписки по этому запросу не найдены" : "У бота пока нет подписчиков";
 }
 
 function renderChart() {
@@ -712,8 +700,9 @@ function showSnapshot(data) {
   renderProject(data);
   get("updated").textContent = `Обновлено в ${clock.format(new Date(data.updated_at))}`;
   renderChart();
-  renderActivity();
+  renderRoster();
   renderDecisions();
+  renderSubscribers();
   renderWhitelistActions();
   renderPollInterval();
 }
@@ -728,8 +717,9 @@ function setConnection(state, label, message = "") {
   renderPollInterval();
   renderWhitelistActions();
   if (!snapshot) {
-    renderActivity();
+    renderRoster();
     renderDecisions();
+    renderSubscribers();
   }
 }
 
@@ -745,18 +735,9 @@ events.onerror = () => {
   setConnection("error", "Переподключение", "Связь с панелью прервалась. Показаны последние полученные данные.");
 };
 
-for (const button of document.querySelectorAll("[data-tab]")) {
-  button.addEventListener("click", () => {
-    activeTab = button.dataset.tab;
-    get("search").value = "";
-    for (const option of document.querySelectorAll("[data-tab]")) {
-      option.setAttribute("aria-pressed", String(option === button));
-    }
-    renderActivity();
-  });
-}
-get("search").addEventListener("input", renderActivity);
+get("search").addEventListener("input", renderRoster);
 get("decision-search").addEventListener("input", renderDecisions);
+get("telegram-search").addEventListener("input", renderSubscribers);
 window.setInterval(updateCheckTimers, 1000);
 window.addEventListener("resize", renderChart);
-renderActivity();
+renderRoster();
