@@ -29,7 +29,6 @@ let pollSaving = false;
 let pollDirty = false;
 const whitelistSaving = new Set();
 let activeTab = "players";
-let presenceFilter = "all";
 let lastTableKey = null;
 let lastView = null;
 let lastSubscribersKey = null;
@@ -421,7 +420,6 @@ function renderActivity() {
     : players ? "Игроки на серверах" : "Решения модерации";
   get("activity-table").hidden = telegram;
   get("telegram-panel").hidden = !telegram || !snapshot;
-  get("filters").hidden = !players;
   get("search").placeholder = telegram ? "Имя или номер подписки"
     : players ? "Имя или SteamID" : "Поиск по SteamID";
   get("search").setAttribute("aria-label", get("search").placeholder);
@@ -435,11 +433,9 @@ function renderActivity() {
   const headers = players
     ? ["Имя", "SteamID", "Белый список", "Провайдер", "Страна", "Часы за год", "K/D"]
     : ["SteamID", "Правило и основание", "Статус", "Срабатывание"];
-  const records = snapshot?.[activeTab].filter((record) => (
-    (!players || presenceFilter === "all" || record.status === presenceFilter)
-    && (record.steam_id.includes(query) || (players && record.name?.toLocaleLowerCase("ru").includes(query)))
-  )) || [];
-  const viewKey = JSON.stringify([snapshot?.project, activeTab, presenceFilter, query]);
+  const records = snapshot?.[activeTab].filter((record) => record.steam_id.includes(query)
+    || (players && record.name?.toLocaleLowerCase("ru").includes(query))) || [];
+  const viewKey = JSON.stringify([snapshot?.project, activeTab, query]);
   const currentKey = JSON.stringify([viewKey, records]);
   if (currentKey !== lastTableKey) {
     if (lastView?.tab !== activeTab) {
@@ -475,7 +471,7 @@ function renderActivity() {
   empty.hidden = waiting || records.length > 0;
   empty.textContent = !snapshot ? "Данные пока недоступны"
     : query ? "Записей по этому запросу нет"
-      : players ? "Нет игроков с выбранным статусом" : "Решений модерации пока нет";
+      : players ? "На серверах сейчас нет игроков" : "Решений модерации пока нет";
   get("roster-footer").hidden = !players || !snapshot;
   if (snapshot && players) {
     get("visible-count").textContent = `Показано ${records.length} из ${snapshot.players.length}`;
@@ -749,15 +745,6 @@ for (const button of document.querySelectorAll("[data-tab]")) {
     activeTab = button.dataset.tab;
     get("search").value = "";
     for (const option of document.querySelectorAll("[data-tab]")) {
-      option.setAttribute("aria-pressed", String(option === button));
-    }
-    renderActivity();
-  });
-}
-for (const button of document.querySelectorAll("[data-status]")) {
-  button.addEventListener("click", () => {
-    presenceFilter = button.dataset.status;
-    for (const option of document.querySelectorAll("[data-status]")) {
       option.setAttribute("aria-pressed", String(option === button));
     }
     renderActivity();

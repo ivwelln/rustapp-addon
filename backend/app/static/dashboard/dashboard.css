@@ -46,7 +46,7 @@
 .title-3, .sidebar h2, .archive-totals dd { font: 500 1rem/1.5rem var(--font); }
 .body-4, .player-name, .rules-list dt { font: 600 .875rem/1.25rem var(--font); }
 .body-6, table, .table-empty, .rules-list dd, #decision-card { font: 400 .875rem/1.25rem var(--font); }
-.button-sm, .refresh, .switch button, .filters button { font: 600 .875rem/1.25rem var(--font); }
+.button-sm, .refresh, .switch button { font: 600 .875rem/1.25rem var(--font); }
 .caption-1 { font: 500 .875rem/1.25rem var(--font); }
 .caption-2 { font: 400 .875rem/1.25rem var(--font); }
 .caption-3, th, .metric h2, .report-count { font: 600 .75rem/1rem var(--font); }
@@ -140,11 +140,10 @@ p, .metric p, .detail, .table-footer, .traffic-total span, .axis, .archive-total
 .activity .panel-head, .table-tools, .table-footer { padding: 12px 16px; }
 .panel-head p { margin-top: 4px; }
 .table-tools { padding-top: 0; }
-.table-tools:has(.filters[hidden]) { justify-content: flex-end; }
-.switch, .filters { display: flex; gap: 4px; align-items: center; }
-:is(.switch, .filters) button { padding: 8px 12px; border: 0; border-radius: 8px; white-space: nowrap; color: var(--muted); background: var(--control); }
-:is(.switch, .filters) button:hover { background: var(--raised); color: var(--text); }
-:is(.switch, .filters) button[aria-pressed="true"] { color: var(--accent-text); background: var(--accent); }
+.switch { display: flex; gap: 4px; align-items: center; }
+.switch button { padding: 8px 12px; border: 0; border-radius: 8px; white-space: nowrap; color: var(--muted); background: var(--control); }
+.switch button:hover { background: var(--raised); color: var(--text); }
+.switch button[aria-pressed="true"] { color: var(--accent-text); background: var(--accent); }
 #search, #decision-review :is(select, textarea) {
   padding: 8px 12px; border: 1px solid var(--field); border-radius: 8px;
   color: var(--text); background: var(--control); font: 400 .875rem/1.25rem var(--font);
@@ -277,7 +276,7 @@ canvas { width: 100%; height: 100%; display: block; }
   .activity .panel-head, .table-tools { align-items: stretch; flex-direction: column; gap: 8px; }
   .table-tools { padding-bottom: 12px; }
   .telegram-panel { padding-inline: 12px; }
-  .switch button, .filters button { flex: 1 1 0; min-height: 44px; padding-inline: 6px; }
+  .switch button { flex: 1 1 0; min-height: 44px; padding-inline: 6px; }
   #search, #poll-seconds, #decision-review :is(select, textarea) { font-size: 1rem; }
   #search { width: 100%; min-height: 44px; }
   .interval-controls input { min-height: 44px; }
