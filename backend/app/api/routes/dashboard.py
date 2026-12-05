@@ -22,6 +22,7 @@ from app.crud.moderation_control import (
     set_autoban,
     set_player_poll_seconds,
 )
+from app.crud.projects import project_snapshots
 from app.models import (
     CollectionJob,
     CombatDeath,
@@ -30,6 +31,7 @@ from app.models import (
     ModerationControl,
     Player,
     PlayerPresence,
+    ProjectSnapshot,
     RustAppRequest,
     TelegramSubscription,
 )
@@ -75,6 +77,7 @@ async def dashboard_ready(request: Request) -> dict[str, str]:
             await db.execute(select(CombatDeath.event_id).limit(0))
             await db.execute(select(ModerationControl.poll_seconds).limit(0))
             await db.execute(select(TelegramSubscription.dashboard_id).limit(0))
+            await db.execute(select(ProjectSnapshot.project_id).limit(0))
     except (OSError, SQLAlchemyError):
         raise HTTPException(
             status_code=503, detail="PostgreSQL или миграции пока недоступны", headers=HEADERS
@@ -365,6 +368,7 @@ async def query_snapshot(request: Request) -> dict:
                     .limit(40)
                 )
             ).all()
+            project_details = await project_snapshots(db, project)
             enabled = await autoban_enabled(db, project)
             poll_seconds = await player_poll_seconds(db, project)
             subscriber_fields = (TelegramSubscription.dashboard_id,)
@@ -394,6 +398,7 @@ async def query_snapshot(request: Request) -> dict:
     return {
         "read_only": public,
         "project": project,
+        "project_details": project_details,
         "updated_at": now.isoformat(),
         "queue": counts[0],
         "ready": counts[1],

@@ -20,6 +20,7 @@ from app.models.player_data import (
     PlayerSession,
     PresenceHeartbeat,
 )
+from app.models.project import ProjectSnapshot
 from app.models.research import (
     PlayerPlaytime,
     PlaytimeDay,
@@ -39,6 +40,7 @@ __all__ = [
     "ObservedPlay",
     "PlayerReport",
     "PlayerSession",
+    "ProjectSnapshot",
     "CollectionJob",
     "CombatDeath",
     "CombatKill",

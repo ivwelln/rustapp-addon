@@ -6,6 +6,12 @@ import httpx2
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.clients.rustapp.client import (
+    RUSTAPP_CORE_URL,
+    RustAppClient,
+    create_rustapp_http_client,
+)
+from app.core.config import Settings
 from app.crud.moderation import now_ms
 from app.crud.player_data import save_response
 from app.crud.presence import save_presence
@@ -22,6 +28,90 @@ from app.models import (
 from app.services.dashboard.roster import DAY_MS, online_players
 from app.services.dashboard.updates import DashboardUpdates
 from app.services.moderation.subscriptions import unsubscribe
+from app.services.rustapp.project_snapshots import refresh_project_snapshots
+
+
+@pytest.mark.skipif(not os.getenv("MODERATION_TEST_DB_URL"), reason="Требуется тестовая PostgreSQL")
+async def test_dashboard_project_info_uses_scoped_sanitized_snapshots(monkeypatch):
+    project = uuid4().int % (2**30) + 1
+    settings = Settings(rustapp_project_id=project, rustapp_access_token="test")
+    now = now_ms()
+    tariff = {"tier": "plus", "players_limit": None, "servers_limit": 5}
+    usage = {"players_db": 123, "servers_db": 2, "updated_at": now}
+    replies = {
+        ("core.rustapp.io", "/project"): [
+            {"id": project + 1, "name": "Другой проект"},
+            {"id": project, "name": "Свой проект", "permissions": ["write"], "owner_client_id": 6},
+        ],
+        ("court.rustapp.io", "/court"): {
+            "project_id": project,
+            "created_at": now,
+            "servers": [{"deleted": False, "name": "Сервер"}, {"deleted": True}],
+            "options": {"ban_limit_amount_per_interval": 20},
+        },
+        ("court.rustapp.io", "/tariff/"): {
+            "tariff": {**tariff, "month_price": 999},
+            "tariff_project_usage": usage,
+            "active_until": now + DAY_MS,
+            "is_trial": False,
+            "renew_failed": True,
+        },
+    }
+
+    def reply(request: httpx2.Request) -> httpx2.Response:
+        assert request.method == "GET"
+        assert request.headers["project-id"] == str(project)
+        assert request.headers["authorization"] == "Bearer test"
+        return httpx2.Response(200, json=replies[request.url.host, request.url.path])
+
+    engine = create_async_engine(os.environ["MODERATION_TEST_DB_URL"])
+    sessions = async_sessionmaker(engine)
+    monkeypatch.setattr(app.state, "dashboard_sessions", sessions, raising=False)
+    monkeypatch.setattr(app.state, "dashboard_project", project, raising=False)
+    monkeypatch.setattr(app.state, "dashboard_public", True, raising=False)
+    monkeypatch.setattr(app.state, "dashboard_updates", DashboardUpdates(), raising=False)
+    try:
+        async with (
+            create_rustapp_http_client(
+                settings, base_url=RUSTAPP_CORE_URL, transport=httpx2.MockTransport(reply)
+            ) as core,
+            create_rustapp_http_client(settings, transport=httpx2.MockTransport(reply)) as court,
+        ):
+            await refresh_project_snapshots(
+                sessions, project, RustAppClient(core), RustAppClient(court)
+            )
+            replies["court.rustapp.io", "/tariff/"] = {"error": "unavailable"}
+            replies["court.rustapp.io", "/court"] = {
+                "project_id": project + 1,
+                "created_at": now,
+                "servers": [],
+            }
+            await refresh_project_snapshots(
+                sessions, project, RustAppClient(core), RustAppClient(court)
+            )
+
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url="https://panel.example.com"
+        ) as client:
+            assert (await client.get("/ready")).status_code == 200
+            response = await client.get("/api/dashboard")
+        assert response.status_code == 200
+        details = response.json()["project_details"]
+        assert set(details) == {"profile", "court", "tariff"}
+        for item in details.values():
+            assert item.pop("fetched_at")
+        assert details == {
+            "profile": {"name": "Свой проект"},
+            "court": {"created_at": now, "servers": 1},
+            "tariff": {
+                "tariff": tariff,
+                "tariff_project_usage": usage,
+                "active_until": now + DAY_MS,
+                "is_trial": False,
+            },
+        }
+    finally:
+        await engine.dispose()
 
 
 @pytest.mark.skipif(not os.getenv("MODERATION_TEST_DB_URL"), reason="Требуется тестовая PostgreSQL")
