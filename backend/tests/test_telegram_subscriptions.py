@@ -9,8 +9,40 @@ from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.models import TelegramSubscription
-from app.services.moderation.subscriptions import unsubscribe
+from app.services.moderation.subscriptions import fill_missing_subscriber_names, unsubscribe
 from app.workers.notify_telegram import listen
+
+
+@pytest.mark.skipif(not os.getenv("MODERATION_TEST_DB_URL"), reason="Требуется тестовая PostgreSQL")
+async def test_fills_names_for_existing_subscriptions():
+    chat_id = uuid4().int % (2**40) + 1
+    engine = create_async_engine(os.environ["MODERATION_TEST_DB_URL"])
+    sessions = async_sessionmaker(engine)
+
+    def telegram(request: httpx2.Request) -> httpx2.Response:
+        assert request.url.path.endswith("/getChat")
+        assert json.loads(request.content) == {"chat_id": chat_id}
+        return httpx2.Response(
+            200,
+            json={"ok": True, "result": {"id": chat_id, "type": "private", "first_name": "Иван"}},
+        )
+
+    try:
+        async with sessions.begin() as db:
+            subscriber = TelegramSubscription(chat_id=chat_id)
+            db.add(subscriber)
+            await db.flush()
+            subscription = subscriber.dashboard_id, subscriber.subscribed_at
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(telegram)) as http:
+            await fill_missing_subscriber_names(sessions, http, SecretStr("test"))
+        async with sessions() as db:
+            current = await db.get(TelegramSubscription, chat_id)
+            assert current.display_name == "Иван"
+            assert (current.dashboard_id, current.subscribed_at) == subscription
+    finally:
+        async with sessions.begin() as db:
+            await unsubscribe(db, chat_id)
+        await engine.dispose()
 
 
 @pytest.mark.skipif(not os.getenv("MODERATION_TEST_DB_URL"), reason="Требуется тестовая PostgreSQL")

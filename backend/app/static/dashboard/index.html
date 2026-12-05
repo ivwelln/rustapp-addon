@@ -36,10 +36,13 @@
         <div class="intro-meta caption-2">
           <p id="project-meta"></p>
           <p id="read-only" hidden>Только просмотр</p>
+          <button id="remote-admin" class="refresh button-sm" type="button" hidden>Войти в управление</button>
           <p class="connection" id="connection" data-state="wait" role="status">
             <span id="connection-label">Подключение</span>
           </p>
         </div>
+        <a class="caption-2 section-link" href="#decisions">Решения модерации</a>
+        <a class="caption-2 section-link" href="#subscriptions">Подписчики Telegram</a>
       </div>
     </div>
     <p id="error" class="notice body-6" role="status" hidden></p>
@@ -59,28 +62,20 @@
       <section class="panel activity" aria-labelledby="activity-title">
         <div class="panel-head">
           <div><h2 id="activity-title">Игроки на серверах</h2><p id="updated">Ожидаем данные</p></div>
-          <div class="switch" role="group" aria-label="Раздел">
-            <button type="button" data-tab="players" aria-pressed="true">Игроки</button>
-            <button type="button" data-tab="decisions" aria-pressed="false">Решения</button>
-            <button type="button" data-tab="telegram" aria-pressed="false">Telegram</button>
-          </div>
         </div>
         <div class="table-tools">
-          <div class="filters" id="filters" role="group" aria-label="Статус игрока">
-            <button type="button" data-status="all" aria-pressed="true">Все</button>
-            <button type="button" data-status="online" aria-pressed="false">Онлайн</button>
-            <button type="button" data-status="afk" aria-pressed="false">AFK</button>
-          </div>
           <input id="search" type="search" placeholder="Имя или SteamID" aria-label="Поиск игроков" autocapitalize="off" spellcheck="false">
         </div>
         <p id="whitelist-message" class="notice body-6" role="status" hidden></p>
         <div class="table-scroll" id="activity-table" tabindex="0" role="region" aria-label="Таблица мониторинга">
-          <table role="table"><thead id="columns" role="rowgroup"></thead><tbody id="rows" role="rowgroup"></tbody></table>
+          <table class="roster" role="table">
+            <thead role="rowgroup"><tr role="row">
+              <th scope="col">Имя</th><th scope="col">SteamID</th><th scope="col">Белый список</th>
+              <th scope="col">Провайдер</th><th scope="col">Страна</th><th scope="col">Часы за год</th><th scope="col">K/D</th>
+            </tr></thead>
+            <tbody id="rows" role="rowgroup"></tbody>
+          </table>
         </div>
-        <section id="telegram-panel" class="telegram-panel" aria-label="Подписчики бота" hidden>
-          <p id="telegram-total" class="telegram-total" hidden></p>
-          <ul id="telegram-list" class="telegram-list"></ul>
-        </section>
         <div id="roster-loading" class="roster-loading" role="status" aria-label="Загружаем данные">
           <span></span><span></span><span></span>
         </div>
@@ -140,6 +135,31 @@
         </section>
       </aside>
     </div>
+    <section class="panel activity dashboard-section" id="decisions" aria-labelledby="decisions-title">
+      <div class="panel-head"><h2 id="decisions-title">Решения модерации</h2></div>
+      <div class="table-tools">
+        <input class="dashboard-search" id="decision-search" type="search" placeholder="SteamID" aria-label="Поиск решений по SteamID" autocapitalize="off" spellcheck="false">
+      </div>
+      <div class="table-scroll" tabindex="0" role="region" aria-label="Таблица решений модерации">
+        <table role="table">
+          <thead role="rowgroup"><tr role="row">
+            <th scope="col">SteamID</th><th scope="col">Правило и основание</th><th scope="col">Статус</th><th scope="col">Срабатывание</th>
+          </tr></thead>
+          <tbody id="decision-rows" role="rowgroup"></tbody>
+        </table>
+      </div>
+      <p id="decision-empty" class="table-empty">Ожидаем данные…</p>
+    </section>
+    <section class="panel activity dashboard-section" id="subscriptions" aria-labelledby="subscriptions-title">
+      <div class="panel-head">
+        <div><h2 id="subscriptions-title">Подписчики Telegram</h2><p id="telegram-total" hidden></p></div>
+      </div>
+      <div class="table-tools">
+        <input class="dashboard-search" id="telegram-search" type="search" placeholder="Имя или номер подписки" aria-label="Поиск подписчиков" autocapitalize="off" spellcheck="false">
+      </div>
+      <ul id="telegram-list" class="telegram-list"></ul>
+      <p id="telegram-empty" class="table-empty">Ожидаем данные…</p>
+    </section>
     <section class="rules-guide" id="rules" aria-labelledby="rules-title">
       <h2 id="rules-title">Правила модерации</h2>
       <p class="body-6">Пороги по умолчанию для пиратских аккаунтов вне белого списка.</p>
@@ -160,6 +180,18 @@
       <p>В P05–P07 учитываются винтовки, ПП и пулемёты из списка проекта. В P10 и P12 также учитываются пистолеты.</p>
     </section>
   </main>
+  <dialog id="admin-dialog" aria-labelledby="admin-title">
+    <div class="panel-head">
+      <h2 id="admin-title">Удалённое управление</h2>
+      <form method="dialog"><button class="refresh" type="submit">Закрыть</button></form>
+    </div>
+    <form id="admin-form" method="dialog">
+      <label for="admin-key">Ключ управления</label>
+      <input id="admin-key" type="password" minlength="64" maxlength="64" autocomplete="off" required>
+      <button id="admin-submit" class="refresh" type="submit">Войти</button>
+      <p id="admin-message" role="status" hidden></p>
+    </form>
+  </dialog>
   <dialog id="decision-card" aria-labelledby="decision-title">
     <div class="panel-head">
       <h2 id="decision-title">Решение модерации</h2>
