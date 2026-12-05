@@ -32,6 +32,8 @@ let lastTableKey = null;
 let lastView = null;
 let lastSubscribersKey = null;
 let lastDecisionsKey = null;
+let adminKey = null;
+let adminSubscribers = null;
 
 function element(tag, content, className) {
   const node = document.createElement(tag);
@@ -120,7 +122,7 @@ function rosterRow(record) {
 
   const whitelist = element("td", "");
   const manual = record.whitelist_reason === "manual";
-  if (snapshot.read_only || (record.trusted && !manual)) {
+  if (!dashboardCanEdit() || (record.trusted && !manual)) {
     const icon = element("span", record.trusted ? "✓" : "—", "trust");
     icon.title = record.whitelist_reason === "license" ? "Белый список по лицензии"
       : record.whitelist_reason === "playtime" ? "Белый список по игровому времени"
@@ -375,7 +377,7 @@ function syncActivityRows(body, items, createRow, animate = false) {
   }
   const rows = items.map((item) => {
     const {key, record} = item;
-    const signature = JSON.stringify({...record, checked_at: null});
+    const signature = JSON.stringify([item.editable, {...record, checked_at: null}]);
     let row = current.get(key);
     current.delete(key);
     if (!row || rowContents.get(row) !== signature) {
@@ -419,7 +421,8 @@ function renderRoster() {
   const query = get("search").value.trim().toLocaleLowerCase("ru");
   const records = snapshot?.players.filter((record) => record.steam_id.includes(query)
     || record.name?.toLocaleLowerCase("ru").includes(query)) ?? [];
-  const viewKey = JSON.stringify([snapshot?.project, query]);
+  const editable = dashboardCanEdit();
+  const viewKey = JSON.stringify([snapshot?.project, query, editable]);
   const currentKey = JSON.stringify([viewKey, records]);
   if (currentKey !== lastTableKey) {
     const items = [];
@@ -429,7 +432,7 @@ function renderRoster() {
         items.push({key: "whitelist", divider: true});
         showDivider = false;
       }
-      items.push({key: record.steam_id, record});
+      items.push({key: record.steam_id, record, editable});
     }
     const body = get("rows");
     const animate = !reducedMotion.matches && !compactLayout.matches
@@ -469,7 +472,9 @@ function renderDecisions() {
 
 function renderSubscribers() {
   const query = get("telegram-search").value.trim().toLocaleLowerCase("ru");
-  const subscribers = snapshot?.telegram_subscribers ?? [];
+  const profiles = new Map(adminSubscribers?.map((record) => [record.number, record]));
+  const subscribers = (snapshot?.telegram_subscribers ?? []).map((record) =>
+    profiles.get(record.number) ?? record);
   const matches = subscribers.filter((record) => record.number.includes(query)
     || record.name?.toLocaleLowerCase("ru").includes(query));
   const total = get("telegram-total");
@@ -539,7 +544,7 @@ function renderAutoban() {
   const button = get("autoban-toggle");
   state.textContent = enabled == null ? "…" : enabled ? "Включены" : "Выключены";
   state.dataset.enabled = enabled ?? "";
-  button.hidden = Boolean(snapshot?.read_only);
+  button.hidden = !dashboardCanEdit();
   button.textContent = autobanSaving ? "Сохраняем…" : enabled == null ? "Изменить"
     : enabled ? "Выключить" : "Включить";
   button.disabled = autobanSaving || enabled == null || get("connection").dataset.state !== "ok";
@@ -549,18 +554,118 @@ function dashboardConnected() {
   return get("connection").dataset.state === "ok";
 }
 
+function dashboardCanEdit() {
+  return Boolean(snapshot && (!snapshot.read_only || (snapshot.remote_editing && adminKey)));
+}
+
+function renderAdminAccess() {
+  const button = get("remote-admin");
+  button.hidden = !snapshot?.remote_editing || location.protocol !== "https:";
+  button.textContent = adminKey ? "Выйти из управления" : "Войти в управление";
+  get("read-only").hidden = !snapshot?.read_only || dashboardCanEdit();
+}
+
+function setDashboardAdmin(key = null, subscribers = null) {
+  adminKey = key;
+  adminSubscribers = subscribers;
+  if (!key) pollDirty = false;
+  renderAdminAccess();
+  renderRoster();
+  renderSubscribers();
+  renderAutoban();
+  renderPollInterval();
+  renderWhitelistActions();
+}
+
+function fetchAdminInfo(key) {
+  return fetch("/api/dashboard/admin", {
+    headers: {Authorization: `Bearer ${key}`},
+    redirect: "error",
+  });
+}
+
+get("remote-admin").addEventListener("click", () => {
+  if (adminKey) {
+    setDashboardAdmin();
+  } else {
+    get("admin-message").hidden = true;
+    get("admin-dialog").showModal();
+  }
+});
+
+get("admin-dialog").addEventListener("close", () => {
+  get("admin-form").reset();
+});
+
+get("admin-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const dialog = get("admin-dialog");
+  const submit = get("admin-submit");
+  const notice = get("admin-message");
+  if (submit.disabled) return;
+  const key = get("admin-key").value.trim();
+  form.reset();
+  submit.disabled = true;
+  notice.hidden = true;
+  try {
+    const response = await fetchAdminInfo(key);
+    if (!response.ok) {
+      throw new Error(response.status === 401 ? "Неверный ключ управления" : "Управление недоступно");
+    }
+    const data = await response.json();
+    if (dialog.open) {
+      setDashboardAdmin(key, data.telegram_subscribers);
+      dialog.close();
+    }
+  } catch (error) {
+    notice.textContent = error.message;
+    notice.hidden = false;
+  } finally {
+    submit.disabled = false;
+  }
+});
+
+let adminRefreshPending = false;
+async function refreshAdminSubscribers() {
+  const key = adminKey;
+  if (!key || adminRefreshPending) return;
+  adminRefreshPending = true;
+  try {
+    const response = await fetchAdminInfo(key);
+    if (response.ok) {
+      const data = await response.json();
+      if (adminKey === key) {
+        adminSubscribers = data.telegram_subscribers;
+        renderSubscribers();
+      }
+    } else if (adminKey === key && [401, 404].includes(response.status)) {
+      setDashboardAdmin();
+    }
+  } catch {
+    // The next refresh will try again.
+  } finally {
+    adminRefreshPending = false;
+  }
+}
+
+async function saveDashboardSetting(path, body) {
+  const key = adminKey;
+  const headers = {"Content-Type": "application/json"};
+  if (key) headers.Authorization = `Bearer ${key}`;
+  const response = await fetch(path, {method: "PUT", headers, body: JSON.stringify(body), redirect: "error"});
+  if (key && adminKey === key && [401, 405].includes(response.status)) setDashboardAdmin();
+  return response;
+}
+
 async function changeWhitelist(steamId, enabled) {
-  if (!dashboardConnected() || snapshot?.read_only || whitelistSaving.has(steamId)) return;
+  if (!dashboardConnected() || !dashboardCanEdit() || whitelistSaving.has(steamId)) return;
   const message = get("whitelist-message");
   whitelistSaving.add(steamId);
   renderWhitelistActions();
   message.hidden = true;
   try {
-    const response = await fetch(`/api/dashboard/players/${encodeURIComponent(steamId)}/whitelist`, {
-      method: "PUT",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({enabled}),
-    });
+    const response = await saveDashboardSetting(`/api/dashboard/players/${encodeURIComponent(steamId)}/whitelist`, {enabled});
     if (!response.ok) throw new Error();
     const refreshed = await fetch("/api/dashboard");
     if (refreshed.ok) showSnapshot(await refreshed.json());
@@ -582,9 +687,9 @@ function renderWhitelistActions() {
 function renderPollInterval() {
   const input = get("poll-seconds");
   const interval = snapshot?.poll_seconds;
-  get("poll-save").hidden = Boolean(snapshot?.read_only);
+  get("poll-save").hidden = !dashboardCanEdit();
   if (!pollDirty && interval != null) input.value = interval;
-  input.disabled = snapshot?.read_only || pollSaving || interval == null || !dashboardConnected();
+  input.disabled = !dashboardCanEdit() || pollSaving || interval == null || !dashboardConnected();
   get("poll-save").disabled = input.disabled || !input.validity.valid
     || input.valueAsNumber === interval;
 }
@@ -604,11 +709,7 @@ get("poll-form").addEventListener("submit", async (event) => {
   message.hidden = true;
   renderPollInterval();
   try {
-    const response = await fetch("/api/dashboard/poll-interval", {
-      method: "PUT",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({seconds}),
-    });
+    const response = await saveDashboardSetting("/api/dashboard/poll-interval", {seconds});
     if (!response.ok) throw new Error();
     snapshot.poll_seconds = (await response.json()).seconds;
     pollDirty = false;
@@ -622,17 +723,14 @@ get("poll-form").addEventListener("submit", async (event) => {
 });
 
 get("autoban-toggle").addEventListener("click", async () => {
+  if (!dashboardCanEdit() || get("autoban-toggle").disabled) return;
   const enabled = !snapshot.autoban_enabled;
   const message = get("autoban-message");
   autobanSaving = true;
   message.hidden = true;
   renderAutoban();
   try {
-    const response = await fetch("/api/dashboard/autoban", {
-      method: "PUT",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({enabled}),
-    });
+    const response = await saveDashboardSetting("/api/dashboard/autoban", {enabled});
     if (!response.ok) throw new Error();
     snapshot.autoban_enabled = (await response.json()).enabled;
   } catch {
@@ -684,7 +782,8 @@ function renderProject(data) {
 function showSnapshot(data) {
   if (snapshot && data.updated_at < snapshot.updated_at) return;
   snapshot = data;
-  get("read-only").hidden = !data.read_only;
+  if (!data.remote_editing && adminKey) setDashboardAdmin();
+  renderAdminAccess();
   snapshotReceivedAt = performance.now();
   const afk = data.players.filter((player) => player.status === "afk").length;
   const trusted = data.players.filter((player) => player.trusted).length;
@@ -739,5 +838,6 @@ get("search").addEventListener("input", renderRoster);
 get("decision-search").addEventListener("input", renderDecisions);
 get("telegram-search").addEventListener("input", renderSubscribers);
 window.setInterval(updateCheckTimers, 1000);
+window.setInterval(refreshAdminSubscribers, 15000);
 window.addEventListener("resize", renderChart);
 renderRoster();

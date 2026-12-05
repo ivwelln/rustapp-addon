@@ -1,5 +1,6 @@
 import os
 from contextlib import asynccontextmanager
+from hashlib import sha256
 from uuid import uuid4
 
 import httpx2
@@ -179,6 +180,72 @@ async def test_public_dashboard_is_read_only_and_anonymizes_telegram(monkeypatch
             by_number = {item["number"]: item for item in data["telegram_subscribers"]}
             assert by_number[number]["name"] == "Имя для модератора"
             assert "chat_id" not in by_number[number]
+    finally:
+        async with sessions.begin() as db:
+            await unsubscribe(db, chat_id)
+        await engine.dispose()
+
+
+@pytest.mark.skipif(not os.getenv("MODERATION_TEST_DB_URL"), reason="Требуется тестовая PostgreSQL")
+async def test_remote_dashboard_requires_key_and_only_changes_allowed_settings(monkeypatch):
+    project = uuid4().int % (2**30) + 1
+    chat_id = uuid4().int % (2**40) + 1
+    key = "a" * 64
+    origin = "https://panel.example.com"
+    headers = {"Origin": origin, "Authorization": f"Bearer {key}"}
+    engine = create_async_engine(os.environ["MODERATION_TEST_DB_URL"])
+    sessions = async_sessionmaker(engine)
+    monkeypatch.setattr(app.state, "dashboard_sessions", sessions, raising=False)
+    monkeypatch.setattr(app.state, "dashboard_project", project, raising=False)
+    monkeypatch.setattr(app.state, "dashboard_public", True, raising=False)
+    monkeypatch.setattr(app.state, "dashboard_updates", DashboardUpdates(), raising=False)
+    monkeypatch.setattr(
+        app.state, "dashboard_admin_key_sha256", sha256(key.encode()).hexdigest(), raising=False
+    )
+    try:
+        async with sessions.begin() as db:
+            subscriber = TelegramSubscription(chat_id=chat_id, display_name="Подписчик")
+            db.add(subscriber)
+            await db.flush()
+            number = str(subscriber.dashboard_id)
+        # Caddy terminates HTTPS. The internal request may reach Uvicorn over HTTP.
+        async with httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url="http://panel.example.com"
+        ) as client:
+            root = "/api/dashboard"
+            admin = f"{root}/admin"
+            assert (await client.get(admin)).status_code == 401
+            logged_in = await client.get(admin, headers=headers)
+            assert logged_in.status_code == 200
+            assert logged_in.headers["Cache-Control"] == "no-store"
+            records = logged_in.json()["telegram_subscribers"]
+            subscriber = next(record for record in records if record["number"] == number)
+            assert subscriber["name"] == "Подписчик"
+            assert "chat_id" not in subscriber
+            edits = (
+                ("autoban", {"enabled": False}),
+                ("poll-interval", {"seconds": 45}),
+                ("players/76561198000004562/whitelist", {"enabled": True}),
+            )
+            for path, body in edits:
+                url = f"{root}/{path}"
+                assert (await client.put(url, json=body)).status_code == 401
+                wrong = await client.put(url, json=body, headers={"Authorization": "Bearer wrong"})
+                assert wrong.status_code == 401
+                wrong_origin = await client.put(
+                    url, json=body, headers={**headers, "Origin": "https://other.example.com"}
+                )
+                assert wrong_origin.status_code == 403
+                assert (await client.put(url, json=body, headers=headers)).status_code == 200
+            verdict = await client.put(
+                f"{root}/decisions/1", json={"verdict": "false_positive"}, headers=headers
+            )
+            assert verdict.status_code == 405
+            snapshot = (await client.get(root)).json()
+            assert snapshot["autoban_enabled"] is False
+            assert snapshot["poll_seconds"] == 45
+            assert snapshot["remote_editing"] is True
+            assert {"number": number} in snapshot["telegram_subscribers"]
     finally:
         async with sessions.begin() as db:
             await unsubscribe(db, chat_id)

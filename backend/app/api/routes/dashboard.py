@@ -4,6 +4,8 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+from hmac import compare_digest
 from pathlib import Path
 from typing import Literal
 
@@ -13,6 +15,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.rustapp.moderation import is_player
 from app.crud.moderation import now_ms, set_manual_whitelist
@@ -49,16 +52,45 @@ HEADERS = {
     ),
     "X-Content-Type-Options": "nosniff",
 }
+REMOTE_EDIT_ROUTES = {
+    "/api/dashboard/autoban",
+    "/api/dashboard/poll-interval",
+    "/api/dashboard/players/{steam_id}/whitelist",
+}
 
 
 def public_dashboard(request: Request) -> bool:
     return getattr(request.app.state, "dashboard_public", False)
 
 
+def dashboard_admin_hash(request: Request) -> str:
+    return getattr(request.app.state, "dashboard_admin_key_sha256", "")
+
+
+def require_dashboard_key(request: Request) -> None:
+    configured = dashboard_admin_hash(request)
+    scheme, _, key = request.headers.get("authorization", "").partition(" ")
+    if (
+        not configured
+        or scheme.lower() != "bearer"
+        or len(key) != 64
+        or not compare_digest(sha256(key.encode()).hexdigest(), configured)
+    ):
+        raise HTTPException(status_code=401, detail="Нужен ключ управления", headers=HEADERS)
+
+
 async def dashboard_access(request: Request) -> None:
     if public_dashboard(request):
-        if request.method not in {"GET", "HEAD"}:
+        if request.method in {"GET", "HEAD"}:
+            return
+        route = getattr(request.scope.get("route"), "path", None)
+        if (
+            request.method != "PUT"
+            or route not in REMOTE_EDIT_ROUTES
+            or not dashboard_admin_hash(request)
+        ):
             raise HTTPException(status_code=405, detail="Публичная панель доступна для просмотра")
+        require_dashboard_key(request)
         return
     if request.url.hostname not in {"localhost", "127.0.0.1", "::1"}:
         raise HTTPException(status_code=403, detail="Панель доступна локально")
@@ -128,7 +160,8 @@ class PollIntervalSetting(BaseModel):
 
 def verify_same_origin(request: Request) -> None:
     origin = request.headers.get("origin")
-    if origin is not None and origin != f"{request.url.scheme}://{request.url.netloc}":
+    scheme = "https" if public_dashboard(request) else request.url.scheme
+    if origin is not None and origin != f"{scheme}://{request.url.netloc}":
         raise HTTPException(status_code=403, detail="Запрос с другого сайта")
 
 
@@ -245,6 +278,27 @@ async def access_decision(
 async def dashboard(request: Request, response: Response) -> dict:
     response.headers.update(HEADERS)
     return await read_snapshot(request)
+
+
+@router.get("/api/dashboard/admin", include_in_schema=False)
+async def dashboard_admin(request: Request, response: Response) -> dict:
+    if not public_dashboard(request) or not dashboard_admin_hash(request):
+        raise HTTPException(
+            status_code=404, detail="Удалённое управление недоступно", headers=HEADERS
+        )
+    require_dashboard_key(request)
+    verify_same_origin(request)
+    response.headers.update(HEADERS)
+    sessions = request.app.state.dashboard_sessions
+    if sessions is None:
+        raise HTTPException(status_code=503, detail="PostgreSQL не настроена", headers=HEADERS)
+    try:
+        async with sessions() as db:
+            return {"telegram_subscribers": await dashboard_subscribers(db, public=False)}
+    except (OSError, SQLAlchemyError):
+        raise HTTPException(
+            status_code=503, detail="Не удалось загрузить подписки Telegram", headers=HEADERS
+        ) from None
 
 
 @router.get("/api/dashboard/events", include_in_schema=False)
@@ -371,32 +425,15 @@ async def query_snapshot(request: Request) -> dict:
             project_details = await project_snapshots(db, project)
             enabled = await autoban_enabled(db, project)
             poll_seconds = await player_poll_seconds(db, project)
-            subscriber_fields = (TelegramSubscription.dashboard_id,)
-            if not public:
-                subscriber_fields += (
-                    TelegramSubscription.display_name,
-                    TelegramSubscription.subscribed_at,
-                )
-            subscribers = (
-                await db.execute(
-                    select(*subscriber_fields).order_by(TelegramSubscription.dashboard_id)
-                )
-            ).all()
+            telegram_subscribers = await dashboard_subscribers(db, public=public)
     except (OSError, SQLAlchemyError):
         raise HTTPException(
             status_code=503, detail="PostgreSQL или миграции пока недоступны", headers=HEADERS
         ) from None
 
-    telegram_subscribers = (
-        [{"number": str(number)} for (number,) in subscribers]
-        if public
-        else [
-            {"number": str(number), "name": name, "since": since.isoformat()}
-            for number, name, since in subscribers
-        ]
-    )
     return {
         "read_only": public,
+        "remote_editing": public and bool(dashboard_admin_hash(request)),
         "project": project,
         "project_details": project_details,
         "updated_at": now.isoformat(),
@@ -415,3 +452,16 @@ async def query_snapshot(request: Request) -> dict:
         "decisions": [decision_summary(decision) for decision in decisions],
         "telegram_subscribers": telegram_subscribers,
     }
+
+
+async def dashboard_subscribers(db: AsyncSession, *, public: bool) -> list[dict]:
+    columns = (TelegramSubscription.dashboard_id,)
+    if not public:
+        columns += (TelegramSubscription.display_name, TelegramSubscription.subscribed_at)
+    rows = await db.execute(select(*columns).order_by(TelegramSubscription.dashboard_id))
+    if public:
+        return [{"number": str(number)} for (number,) in rows]
+    return [
+        {"number": str(number), "name": name, "since": since.isoformat()}
+        for number, name, since in rows
+    ]
