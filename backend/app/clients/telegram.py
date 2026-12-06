@@ -3,6 +3,8 @@ from typing import Any
 import httpx2
 from pydantic import SecretStr
 
+InlineKeyboard = list[list[dict[str, str]]]
+
 
 class TelegramError(Exception):
     def __init__(
@@ -36,6 +38,21 @@ async def request(http: httpx2.AsyncClient, token: SecretStr, method: str, **pay
     retry_after = parameters.get("retry_after") if isinstance(parameters, dict) else None
     delay = max(30, retry_after) if type(retry_after) is int else 30
     status = response.status_code
+    description = data.get("description")
+    if status == 400 and method == "editMessageText":
+        if description == "Bad Request: message is not modified" or (
+            isinstance(description, str)
+            and description.startswith("Bad Request: message is not modified:")
+        ):
+            return True
+        if description in (
+            "Bad Request: message to edit not found", "Bad Request: message can't be edited",
+        ):
+            return False
+    if status == 400 and method == "answerCallbackQuery" and description == (
+        "Bad Request: query is too old and response timeout expired or query ID is invalid"
+    ):
+        return False
     reason = "Некорректный ответ Telegram" if response.is_success else f"HTTP {status}"
     unavailable = method in {"sendMessage", "getChat"} and (
         status == 403
@@ -57,8 +74,12 @@ async def send_message(
     text: str,
     *,
     player_url: str | None = None,
+    keyboard: InlineKeyboard | None = None,
 ) -> int:
-    payload = {"chat_id": chat_id, "text": text}
+    payload: dict[str, Any] = {"chat_id": chat_id, "text": text}
+    if keyboard is not None:
+        payload["reply_markup"] = {"inline_keyboard": keyboard}
+        payload["link_preview_options"] = {"is_disabled": True}
     if player_url is not None:
         payload.update(
             parse_mode="HTML",
@@ -69,6 +90,43 @@ async def send_message(
     if isinstance(result, dict) and type(result.get("message_id")) is int:
         return result["message_id"]
     raise TelegramError("Некорректный ответ Telegram")
+
+
+async def edit_message(
+    http: httpx2.AsyncClient,
+    token: SecretStr,
+    chat_id: int,
+    message_id: int,
+    text: str,
+    keyboard: InlineKeyboard | None,
+) -> bool:
+    result = await request(
+        http, token, "editMessageText",
+        chat_id=chat_id, message_id=message_id, text=text,
+        reply_markup={"inline_keyboard": keyboard or []},
+        link_preview_options={"is_disabled": True},
+    )
+    return result is not False
+
+
+async def answer_callback(
+    http: httpx2.AsyncClient, token: SecretStr, query_id: str, alert: str | None
+) -> None:
+    payload: dict[str, Any] = {"callback_query_id": query_id}
+    if alert:
+        payload.update(text=alert, show_alert=True)
+    await request(http, token, "answerCallbackQuery", **payload)
+
+
+async def set_bot_commands(http: httpx2.AsyncClient, token: SecretStr) -> None:
+    await request(
+        http, token, "setMyCommands",
+        commands=[
+            {"command": "menu", "description": "Меню модерации"},
+            {"command": "start", "description": "Подписаться на автобаны"},
+            {"command": "stop", "description": "Отписаться от уведомлений"},
+        ],
+    )
 
 
 async def get_bot_username(http: httpx2.AsyncClient, token: SecretStr) -> str:
@@ -86,7 +144,7 @@ async def get_chat(http: httpx2.AsyncClient, token: SecretStr, chat_id: int) -> 
 
 
 async def get_update(http: httpx2.AsyncClient, token: SecretStr, offset: int | None) -> dict | None:
-    payload = {"timeout": 10, "limit": 1, "allowed_updates": ["message"]}
+    payload = {"timeout": 10, "limit": 1, "allowed_updates": ["message", "callback_query"]}
     if offset is not None:
         payload["offset"] = offset
     result = await request(http, token, "getUpdates", **payload)

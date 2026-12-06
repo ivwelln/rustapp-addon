@@ -63,3 +63,4 @@ class TelegramSettings(BaseSettings):
     model_config = Settings.model_config | {"env_ignore_empty": True}
 
     telegram_bot_token: SecretStr | None = Field(default=None, min_length=1)
+    rustapp_project_id: int = Field(default=9867, gt=0)

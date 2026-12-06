@@ -206,6 +206,7 @@ services:
     security_opt:
       - "no-new-privileges:true"
     environment:
+      APP_RUSTAPP_PROJECT_ID:
       APP_LOG_LEVEL: ${APP_LOG_LEVEL:-INFO}
     depends_on:
       db:
