@@ -117,7 +117,7 @@ async def test_dashboard_project_info_uses_scoped_sanitized_snapshots(monkeypatc
 
 
 @pytest.mark.skipif(not os.getenv("MODERATION_TEST_DB_URL"), reason="Требуется тестовая PostgreSQL")
-async def test_public_dashboard_redacts_decisions_and_anonymizes_telegram(monkeypatch):
+async def test_public_dashboard_shows_telegram_profiles_without_private_fields(monkeypatch):
     project = uuid4().int % (2**30) + 1
     chat_id = uuid4().int % (2**40) + 1
     steam_id = "76561198000004562"
@@ -129,7 +129,10 @@ async def test_public_dashboard_redacts_decisions_and_anonymizes_telegram(monkey
     monkeypatch.setattr(app.state, "dashboard_updates", DashboardUpdates(), raising=False)
     try:
         async with sessions.begin() as db:
-            subscriber = TelegramSubscription(chat_id=chat_id, display_name="Имя для модератора")
+            subscriber = TelegramSubscription(
+                chat_id=chat_id, display_name="Подписчик", username="rust_subscriber"
+            )
+            unnamed = TelegramSubscription(chat_id=chat_id + 1)
             decision = Decision(
                 project_id=project,
                 steam_id=steam_id,
@@ -150,17 +153,26 @@ async def test_public_dashboard_redacts_decisions_and_anonymizes_telegram(monkey
                     }
                 },
             )
-            db.add_all((subscriber, decision))
+            db.add_all((subscriber, unnamed, decision))
             await db.flush()
             number, decision_id = str(subscriber.dashboard_id), decision.id
+            unnamed_number = str(unnamed.dashboard_id)
         transport = httpx2.ASGITransport(app=app)
         origin = "https://panel.example.com"
         async with httpx2.AsyncClient(transport=transport, base_url=origin) as client:
             assert (await client.get("/")).status_code == 200
             data = (await client.get("/api/dashboard")).json()
             assert data["can_review_decisions"] is False
-            assert {"number": number} in data["telegram_subscribers"]
-            assert all(set(value) == {"number"} for value in data["telegram_subscribers"])
+            by_number = {item["number"]: item for item in data["telegram_subscribers"]}
+            assert by_number[number] == {
+                "number": number, "name": "Подписчик", "username": "rust_subscriber",
+            }
+            assert by_number[unnamed_number] == {
+                "number": unnamed_number, "name": None, "username": None,
+            }
+            assert all(
+                set(value) == {"number", "name", "username"} for value in by_number.values()
+            )
             card = (await client.get(f"/api/dashboard/decisions/{decision_id}")).json()
             assert card["verdict_note"] is None
             assert "author" not in card["rules"][0]["evidence"]["reports"][0]
@@ -174,11 +186,13 @@ async def test_public_dashboard_redacts_decisions_and_anonymizes_telegram(monkey
             data = (await client.get("/api/dashboard")).json()
             assert data["can_review_decisions"] is True
             by_number = {item["number"]: item for item in data["telegram_subscribers"]}
-            assert by_number[number]["name"] == "Имя для модератора"
+            assert by_number[number]["name"] == "Подписчик"
+            assert by_number[number]["since"]
             assert "chat_id" not in by_number[number]
     finally:
         async with sessions.begin() as db:
             await unsubscribe(db, chat_id)
+            await unsubscribe(db, chat_id + 1)
         await engine.dispose()
 
 

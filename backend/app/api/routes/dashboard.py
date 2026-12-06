@@ -86,7 +86,7 @@ async def dashboard_ready(request: Request) -> dict[str, str]:
         async with sessions() as db:
             await db.execute(select(CombatDeath.event_id).limit(0))
             await db.execute(select(ModerationControl.poll_seconds).limit(0))
-            await db.execute(select(TelegramSubscription.dashboard_id).limit(0))
+            await db.execute(select(TelegramSubscription.username).limit(0))
             await db.execute(select(ProjectSnapshot.project_id).limit(0))
     except (OSError, SQLAlchemyError):
         raise HTTPException(
@@ -454,13 +454,18 @@ async def query_snapshot(request: Request) -> dict:
 
 
 async def dashboard_subscribers(db: AsyncSession, *, public: bool) -> list[dict]:
-    columns = (TelegramSubscription.dashboard_id,)
+    columns = (
+        TelegramSubscription.dashboard_id,
+        TelegramSubscription.display_name,
+        TelegramSubscription.username,
+    )
     if not public:
-        columns += (TelegramSubscription.display_name, TelegramSubscription.subscribed_at)
+        columns += (TelegramSubscription.subscribed_at,)
     rows = await db.execute(select(*columns).order_by(TelegramSubscription.dashboard_id))
-    if public:
-        return [{"number": str(number)} for (number,) in rows]
     return [
-        {"number": str(number), "name": name, "since": since.isoformat()}
-        for number, name, since in rows
+        {
+            "number": str(number), "name": name, "username": username,
+            **({"since": extra[0].isoformat()} if extra else {}),
+        }
+        for number, name, username, *extra in rows
     ]

@@ -514,7 +514,8 @@ function renderSubscribers() {
   const query = get("telegram-search").value.trim().toLocaleLowerCase("ru");
   const subscribers = snapshot?.telegram_subscribers ?? [];
   const matches = subscribers.filter((record) => record.number.includes(query)
-    || record.name?.toLocaleLowerCase("ru").includes(query));
+    || record.name?.toLocaleLowerCase("ru").includes(query)
+    || (record.username && `@${record.username.toLowerCase()}`.includes(query)));
   const total = get("telegram-total");
   total.hidden = !subscribers.length;
   total.textContent = query
@@ -524,12 +525,15 @@ function renderSubscribers() {
   if (key !== lastSubscribersKey) {
     get("telegram-list").replaceChildren(...matches.map((record) => {
       const item = element("li", "", "telegram-subscriber");
-      const name = record.name || `Подписка №${record.number}`;
-      const avatar = element("span", record.name ? Array.from(name)[0].toLocaleUpperCase("ru") : "↗",
-        "telegram-avatar");
+      const tag = record.username ? `@${record.username}` : "";
+      const name = record.name || tag || "Имя недоступно";
+      const avatar = element("span", record.name || tag
+        ? Array.from(record.name || record.username)[0].toLocaleUpperCase("ru") : "↗",
+      "telegram-avatar");
       avatar.setAttribute("aria-hidden", "true");
       const identity = element("div", "", "telegram-identity");
-      identity.append(element("strong", name));
+      const details = [record.name && tag, `Подписка №${record.number}`].filter(Boolean);
+      identity.append(element("strong", name), element("span", details.join(" · ")));
       if (record.since) {
         identity.append(element("span", `С ${calendarDate.format(new Date(record.since))}`));
       }
