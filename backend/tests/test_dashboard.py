@@ -222,12 +222,16 @@ async def test_remote_dashboard_requires_key_and_only_changes_allowed_settings(m
             subscriber = next(record for record in records if record["number"] == number)
             assert subscriber["name"] == "Подписчик"
             assert "chat_id" not in subscriber
-            edits = (
-                ("autoban", {"enabled": False}),
-                ("poll-interval", {"seconds": 45}),
-                ("players/76561198000004562/whitelist", {"enabled": True}),
+            before = (await client.get(root)).json()
+            assert (before["autoban_enabled"], before["poll_seconds"], before["trusted"]) == (
+                True, 150, 0
             )
-            for path, body in edits:
+            edits = (
+                ("autoban", {"enabled": False}, "autoban_enabled", False),
+                ("poll-interval", {"seconds": 45}, "poll_seconds", 45),
+                ("players/76561198000004562/whitelist", {"enabled": True}, "trusted", 1),
+            )
+            for path, body, field, value in edits:
                 url = f"{root}/{path}"
                 assert (await client.put(url, json=body)).status_code == 401
                 wrong = await client.put(url, json=body, headers={"Authorization": "Bearer wrong"})
@@ -236,7 +240,10 @@ async def test_remote_dashboard_requires_key_and_only_changes_allowed_settings(m
                     url, json=body, headers={**headers, "Origin": "https://other.example.com"}
                 )
                 assert wrong_origin.status_code == 403
+                generation = app.state.dashboard_updates.changed
                 assert (await client.put(url, json=body, headers=headers)).status_code == 200
+                assert generation.is_set()
+                assert (await client.get(root)).json()[field] == value
             verdict = await client.put(
                 f"{root}/decisions/1", json={"verdict": "false_positive"}, headers=headers
             )

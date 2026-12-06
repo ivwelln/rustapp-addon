@@ -66,7 +66,7 @@
         <div class="table-tools">
           <input id="search" type="search" placeholder="Имя или SteamID" aria-label="Поиск игроков" autocapitalize="off" spellcheck="false">
         </div>
-        <p id="whitelist-message" class="notice body-6" role="status" hidden></p>
+        <p id="whitelist-message" class="setting-message whitelist-message body-6" role="status" hidden></p>
         <div class="table-scroll" id="activity-table" tabindex="0" role="region" aria-label="Таблица мониторинга">
           <table class="roster" role="table">
             <thead role="rowgroup"><tr role="row">
@@ -106,7 +106,7 @@
                 <button id="poll-save" type="submit" class="refresh button-sm" disabled>Сохранить</button>
               </div>
               <p id="poll-current" hidden></p>
-              <p id="poll-message" role="status" hidden></p>
+              <p id="poll-message" class="setting-message" role="status" hidden></p>
             </form>
           </article>
           <article class="metric">
@@ -116,7 +116,7 @@
           <article class="metric">
             <h2>Автобаны</h2><strong id="autoban-state">…</strong>
             <button id="autoban-toggle" class="refresh button-sm" type="button" disabled>Изменить</button>
-            <p id="autoban-message" role="status" hidden></p>
+            <p id="autoban-message" class="setting-message" role="status" hidden></p>
           </article>
         </section>
 
