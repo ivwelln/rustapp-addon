@@ -3,21 +3,54 @@ import logging
 
 import httpx2
 from pydantic import SecretStr
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.clients.telegram import TelegramError, get_bot_username, get_update, send_message
+from app.clients.telegram import (
+    TelegramError,
+    answer_callback,
+    edit_message,
+    get_bot_username,
+    get_update,
+    send_message,
+    set_bot_commands,
+)
 from app.core.config import DatabaseSettings, TelegramSettings
 from app.core.logging import configure_console_logging
 from app.db.session import open_database_sessions
 from app.services.moderation.notifications import send_next_notification
-from app.services.moderation.subscriptions import handle_subscription, sync_subscriber_names
+from app.services.moderation.subscriptions import sync_subscriber_names
+from app.services.moderation.telegram_menu import Reply, route_update
 
 logger = logging.getLogger(__name__)
 POLL_SECONDS = 3
 
 
+async def publish_reply(http: httpx2.AsyncClient, token: SecretStr, reply: Reply) -> None:
+    if reply.query_id is not None:
+        await answer_callback(http, token, reply.query_id, reply.alert)
+    if reply.chat_id is None or reply.view is None:
+        return
+    view = reply.view
+    if reply.message_id is not None and await edit_message(
+        http, token, reply.chat_id, reply.message_id, view.text, view.keyboard
+    ):
+        return
+    await send_message(http, token, reply.chat_id, view.text, keyboard=view.keyboard)
+
+
+async def register_commands(http: httpx2.AsyncClient, token: SecretStr) -> None:
+    try:
+        await set_bot_commands(http, token)
+    except TelegramError as exc:
+        logger.warning("Telegram: не удалось обновить список команд | %s", exc)
+
+
 async def listen(
-    sessions: async_sessionmaker[AsyncSession], http: httpx2.AsyncClient, token: SecretStr
+    sessions: async_sessionmaker[AsyncSession],
+    http: httpx2.AsyncClient,
+    token: SecretStr,
+    settings: TelegramSettings,
 ) -> None:
     username = None
     offset = None
@@ -27,13 +60,15 @@ async def listen(
                 username = await get_bot_username(http, token)
             update = await get_update(http, token, offset)
             if update is None:
-                offset = None
                 continue
             async with sessions.begin() as db:
-                reply = await handle_subscription(db, update, username)
+                reply = await route_update(db, update, username, settings)
             offset = update["update_id"] + 1
             if reply is not None:
-                await send_message(http, token, *reply)
+                await publish_reply(http, token, reply)
+        except (OSError, SQLAlchemyError) as exc:
+            logger.warning("Telegram: база недоступна | %s", type(exc).__name__)
+            await asyncio.sleep(5)
         except TelegramError as exc:
             if not exc.chat_unavailable:
                 logger.warning(
@@ -58,7 +93,8 @@ async def dispatch(
 
 
 async def run() -> None:
-    token = TelegramSettings().telegram_bot_token
+    settings = TelegramSettings()
+    token = settings.telegram_bot_token
     if token is None:
         raise SystemExit("Для Telegram нужен секрет app_telegram_bot_token")
 
@@ -69,7 +105,8 @@ async def run() -> None:
         asyncio.TaskGroup() as tasks,
     ):
         logger.info("Telegram: подписки и отправка уведомлений об автобанах запущены")
-        tasks.create_task(listen(sessions, poll_http, token))
+        tasks.create_task(register_commands(send_http, token))
+        tasks.create_task(listen(sessions, poll_http, token, settings))
         tasks.create_task(dispatch(sessions, send_http, token))
         tasks.create_task(sync_subscriber_names(sessions, send_http, token))
 

@@ -8,6 +8,7 @@ import pytest
 from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from app.core.config import TelegramSettings
 from app.models import TelegramSubscription
 from app.services.moderation.subscriptions import fill_missing_subscriber_names, unsubscribe
 from app.workers.notify_telegram import listen
@@ -89,7 +90,7 @@ async def test_bot_registers_chat_from_telegram_and_stops_on_command():
         async with httpx2.AsyncClient(transport=httpx2.MockTransport(telegram)) as http:
             with pytest.raises(asyncio.CancelledError):
                 async with asyncio.timeout(5):
-                    await listen(sessions, http, SecretStr("123:test-token"))
+                    await listen(sessions, http, SecretStr("123:test-token"), TelegramSettings())
         assert len(replies) == 3 and subscription_keys[0] == subscription_keys[1]
         assert "Подписка включена" in replies[0]
         assert "Подписка отключена" in replies[2]
