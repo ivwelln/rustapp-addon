@@ -4,8 +4,6 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
-from hashlib import sha256
-from hmac import compare_digest
 from pathlib import Path
 from typing import Literal
 
@@ -63,34 +61,13 @@ def public_dashboard(request: Request) -> bool:
     return getattr(request.app.state, "dashboard_public", False)
 
 
-def dashboard_admin_hash(request: Request) -> str:
-    return getattr(request.app.state, "dashboard_admin_key_sha256", "")
-
-
-def require_dashboard_key(request: Request) -> None:
-    configured = dashboard_admin_hash(request)
-    scheme, _, key = request.headers.get("authorization", "").partition(" ")
-    if (
-        not configured
-        or scheme.lower() != "bearer"
-        or len(key) != 64
-        or not compare_digest(sha256(key.encode()).hexdigest(), configured)
-    ):
-        raise HTTPException(status_code=401, detail="Нужен ключ управления", headers=HEADERS)
-
-
 async def dashboard_access(request: Request) -> None:
     if public_dashboard(request):
         if request.method in {"GET", "HEAD"}:
             return
         route = getattr(request.scope.get("route"), "path", None)
-        if (
-            request.method != "PUT"
-            or route not in REMOTE_EDIT_ROUTES
-            or not dashboard_admin_hash(request)
-        ):
-            raise HTTPException(status_code=405, detail="Публичная панель доступна для просмотра")
-        require_dashboard_key(request)
+        if request.method != "PUT" or route not in REMOTE_EDIT_ROUTES:
+            raise HTTPException(status_code=405, detail="Действие доступно только локально")
         return
     if request.url.hostname not in {"localhost", "127.0.0.1", "::1"}:
         raise HTTPException(status_code=403, detail="Панель доступна локально")
@@ -280,27 +257,6 @@ async def dashboard(request: Request, response: Response) -> dict:
     return await read_snapshot(request)
 
 
-@router.get("/api/dashboard/admin", include_in_schema=False)
-async def dashboard_admin(request: Request, response: Response) -> dict:
-    if not public_dashboard(request) or not dashboard_admin_hash(request):
-        raise HTTPException(
-            status_code=404, detail="Удалённое управление недоступно", headers=HEADERS
-        )
-    require_dashboard_key(request)
-    verify_same_origin(request)
-    response.headers.update(HEADERS)
-    sessions = request.app.state.dashboard_sessions
-    if sessions is None:
-        raise HTTPException(status_code=503, detail="PostgreSQL не настроена", headers=HEADERS)
-    try:
-        async with sessions() as db:
-            return {"telegram_subscribers": await dashboard_subscribers(db, public=False)}
-    except (OSError, SQLAlchemyError):
-        raise HTTPException(
-            status_code=503, detail="Не удалось загрузить подписки Telegram", headers=HEADERS
-        ) from None
-
-
 @router.get("/api/dashboard/events", include_in_schema=False)
 async def dashboard_events(request: Request) -> StreamingResponse:
     if request.app.state.dashboard_sessions is None:
@@ -432,8 +388,7 @@ async def query_snapshot(request: Request) -> dict:
         ) from None
 
     return {
-        "read_only": public,
-        "remote_editing": public and bool(dashboard_admin_hash(request)),
+        "can_review_decisions": not public,
         "project": project,
         "project_details": project_details,
         "updated_at": now.isoformat(),

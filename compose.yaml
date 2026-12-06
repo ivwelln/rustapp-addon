@@ -96,7 +96,6 @@ services:
     environment:
       APP_RUSTAPP_PROJECT_ID:
       APP_DASHBOARD_PUBLIC: "true"
-      APP_DASHBOARD_ADMIN_KEY_SHA256: ${APP_DASHBOARD_ADMIN_KEY_SHA256:-}
   web:
     profiles: ["hosting"]
     image: caddy:2-alpine

@@ -14,14 +14,12 @@ from app.services.dashboard.updates import DashboardUpdates
 class DashboardSettings(DatabaseSettings):
     rustapp_project_id: int = Field(default=9867, gt=0)
     dashboard_public: bool = False
-    dashboard_admin_key_sha256: str = Field(default="", pattern=r"^(?:[a-f0-9]{64})?$")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.dashboard_sessions = None
     app.state.dashboard_public = False
-    app.state.dashboard_admin_key_sha256 = ""
     try:
         settings = DashboardSettings()
     except ValidationError:
@@ -29,7 +27,6 @@ async def lifespan(app: FastAPI):
     else:
         app.state.dashboard_project = settings.rustapp_project_id
         app.state.dashboard_public = settings.dashboard_public
-        app.state.dashboard_admin_key_sha256 = settings.dashboard_admin_key_sha256
         async with open_database_sessions(settings) as sessions:
             app.state.dashboard_sessions = sessions
             app.state.dashboard_updates = DashboardUpdates()

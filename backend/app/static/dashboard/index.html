@@ -35,8 +35,6 @@
         <h1>Игроки и модерация</h1>
         <div class="intro-meta caption-2">
           <p id="project-meta"></p>
-          <p id="read-only" hidden>Только просмотр</p>
-          <button id="remote-admin" class="refresh button-sm" type="button" hidden>Войти в управление</button>
           <p class="connection" id="connection" data-state="wait" role="status">
             <span id="connection-label">Подключение</span>
           </p>
@@ -180,18 +178,6 @@
       <p>В P05–P07 учитываются винтовки, ПП и пулемёты из списка проекта. В P10 и P12 также учитываются пистолеты.</p>
     </section>
   </main>
-  <dialog id="admin-dialog" aria-labelledby="admin-title">
-    <div class="panel-head">
-      <h2 id="admin-title">Удалённое управление</h2>
-      <form method="dialog"><button class="refresh" type="submit">Закрыть</button></form>
-    </div>
-    <form id="admin-form" method="dialog">
-      <label for="admin-key">Ключ управления</label>
-      <input id="admin-key" type="password" minlength="64" maxlength="64" autocomplete="off" required>
-      <button id="admin-submit" class="refresh" type="submit">Войти</button>
-      <p id="admin-message" role="status" hidden></p>
-    </form>
-  </dialog>
   <dialog id="decision-card" aria-labelledby="decision-title">
     <div class="panel-head">
       <h2 id="decision-title">Решение модерации</h2>
