@@ -198,6 +198,9 @@ async def test_remote_dashboard_edits_three_settings_without_credentials(monkeyp
         ) as client:
             root = "/api/dashboard"
             assert (await client.get(f"{root}/admin")).status_code == 404
+            before = (await client.get(root)).json()
+            assert before["poll_seconds"] == 150
+            assert before["trusted"] == 0
             edits = (
                 ("autoban", {"enabled": False}),
                 ("poll-interval", {"seconds": 45}),

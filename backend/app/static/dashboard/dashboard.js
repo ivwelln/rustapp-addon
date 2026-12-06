@@ -367,8 +367,8 @@ function rosterTableRow({record, divider}) {
 
 function syncActivityRows(body, items, createRow, animate = false) {
   const current = new Map(Array.from(body.rows, (row) => [row.dataset.key, row]));
-  const focusedKey = body.contains(document.activeElement)
-    ? document.activeElement.closest("tr")?.dataset.key : null;
+  const focused = document.activeElement;
+  const focusedKey = body.contains(focused) ? focused.closest("tr")?.dataset.key : null;
   const positions = new Map();
   if (animate) {
     for (const [key, row] of current) positions.set(key, row.getBoundingClientRect().top);
@@ -396,7 +396,9 @@ function syncActivityRows(body, items, createRow, animate = false) {
     else body.insertBefore(row, cursor);
   }
   if (focusedKey && !body.contains(document.activeElement)) {
-    rows.find((row) => row.dataset.key === focusedKey)?.querySelector("a, button")?.focus({preventScroll: true});
+    const row = rows.find((row) => row.dataset.key === focusedKey);
+    const control = row?.querySelector(focused.localName) ?? row?.querySelector("a, button");
+    control?.focus({preventScroll: true});
   }
   if (!animate) return;
   const viewport = body.closest(".table-scroll").getBoundingClientRect();
@@ -557,20 +559,30 @@ function saveDashboardSetting(path, body) {
   });
 }
 
+function settingMessage(id, text = "", error = false) {
+  const message = get(id);
+  message.textContent = text;
+  message.dataset.error = String(error);
+  message.hidden = !text;
+}
+
 async function changeWhitelist(steamId, enabled) {
   if (!dashboardConnected() || whitelistSaving.has(steamId)) return;
-  const message = get("whitelist-message");
   whitelistSaving.add(steamId);
   renderWhitelistActions();
-  message.hidden = true;
+  settingMessage("whitelist-message");
   try {
     const response = await saveDashboardSetting(`/api/dashboard/players/${encodeURIComponent(steamId)}/whitelist`, {enabled});
     if (!response.ok) throw new Error();
-    const refreshed = await fetch("/api/dashboard");
-    if (refreshed.ok) showSnapshot(await refreshed.json());
+    settingMessage("whitelist-message", "Белый список обновлён.");
+    try {
+      const refreshed = await fetch("/api/dashboard");
+      if (refreshed.ok) showSnapshot(await refreshed.json());
+    } catch {
+      // The live feed will refresh the list if this read fails.
+    }
   } catch {
-    message.textContent = "Не удалось обновить белый список. Проверьте состояние игрока и повторите.";
-    message.hidden = false;
+    settingMessage("whitelist-message", "Не удалось обновить белый список. Повторите попытку.", true);
   } finally {
     whitelistSaving.delete(steamId);
     renderWhitelistActions();
@@ -586,15 +598,16 @@ function renderWhitelistActions() {
 function renderPollInterval() {
   const input = get("poll-seconds");
   const interval = snapshot?.poll_seconds;
+  if (input.valueAsNumber === interval) pollDirty = false;
   if (!pollDirty && interval != null) input.value = interval;
   input.disabled = pollSaving || interval == null || !dashboardConnected();
   get("poll-save").disabled = input.disabled || !input.validity.valid
     || input.valueAsNumber === interval;
 }
 
-get("poll-seconds").addEventListener("input", () => {
-  pollDirty = true;
-  get("poll-message").hidden = true;
+get("poll-seconds").addEventListener("input", (event) => {
+  pollDirty = event.currentTarget.valueAsNumber !== snapshot?.poll_seconds;
+  settingMessage("poll-message");
   renderPollInterval();
 });
 
@@ -602,18 +615,17 @@ get("poll-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (get("poll-save").disabled) return;
   const seconds = get("poll-seconds").valueAsNumber;
-  const message = get("poll-message");
   pollSaving = true;
-  message.hidden = true;
+  settingMessage("poll-message");
   renderPollInterval();
   try {
     const response = await saveDashboardSetting("/api/dashboard/poll-interval", {seconds});
     if (!response.ok) throw new Error();
     snapshot.poll_seconds = (await response.json()).seconds;
     pollDirty = false;
+    settingMessage("poll-message", "Интервал сохранён.");
   } catch {
-    message.textContent = "Не удалось сохранить интервал.";
-    message.hidden = false;
+    settingMessage("poll-message", "Не удалось сохранить интервал.", true);
   } finally {
     pollSaving = false;
     renderPollInterval();
@@ -623,17 +635,16 @@ get("poll-form").addEventListener("submit", async (event) => {
 get("autoban-toggle").addEventListener("click", async () => {
   if (get("autoban-toggle").disabled) return;
   const enabled = !snapshot.autoban_enabled;
-  const message = get("autoban-message");
   autobanSaving = true;
-  message.hidden = true;
+  settingMessage("autoban-message");
   renderAutoban();
   try {
     const response = await saveDashboardSetting("/api/dashboard/autoban", {enabled});
     if (!response.ok) throw new Error();
     snapshot.autoban_enabled = (await response.json()).enabled;
+    settingMessage("autoban-message", "Настройка сохранена.");
   } catch {
-    message.textContent = "Не удалось сохранить настройку. Проверьте состояние и повторите.";
-    message.hidden = false;
+    settingMessage("autoban-message", "Не удалось изменить состояние автобанов.", true);
   } finally {
     autobanSaving = false;
     renderAutoban();
@@ -700,6 +711,7 @@ function showSnapshot(data) {
   renderSubscribers();
   renderWhitelistActions();
   renderPollInterval();
+  renderAutoban();
 }
 
 function setConnection(state, label, message = "") {

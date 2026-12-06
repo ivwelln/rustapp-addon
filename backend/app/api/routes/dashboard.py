@@ -142,6 +142,11 @@ def verify_same_origin(request: Request) -> None:
         raise HTTPException(status_code=403, detail="Запрос с другого сайта")
 
 
+def invalidate_public_snapshot(request: Request) -> None:
+    if public_dashboard(request):
+        request.app.state.dashboard_updates.notify()
+
+
 @router.put("/api/dashboard/autoban", include_in_schema=False)
 async def update_autoban(request: Request, response: Response, body: EnabledSetting) -> dict:
     verify_same_origin(request)
@@ -160,6 +165,7 @@ async def update_autoban(request: Request, response: Response, body: EnabledSett
     logger.info(
         "Автобаны %s через панель | проект=%d", "включены" if body.enabled else "выключены", project
     )
+    invalidate_public_snapshot(request)
     return body.model_dump()
 
 
@@ -181,6 +187,7 @@ async def update_poll_interval(
             status_code=503, detail="Не удалось сохранить интервал проверок", headers=HEADERS
         ) from None
     logger.info("Интервал проверок изменён | проект=%d интервал=%d с", project, body.seconds)
+    invalidate_public_snapshot(request)
     return body.model_dump()
 
 
@@ -204,6 +211,7 @@ async def update_whitelist(
         raise HTTPException(
             status_code=503, detail="Не удалось изменить белый список", headers=HEADERS
         ) from None
+    invalidate_public_snapshot(request)
     return {"trusted": trusted, "whitelist_reason": reason}
 
 
