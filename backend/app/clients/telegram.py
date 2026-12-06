@@ -123,7 +123,6 @@ async def set_bot_commands(http: httpx2.AsyncClient, token: SecretStr) -> None:
         http, token, "setMyCommands",
         commands=[
             {"command": "menu", "description": "Меню модерации"},
-            {"command": "id", "description": "Мой Telegram ID"},
             {"command": "start", "description": "Подписаться на автобаны"},
             {"command": "stop", "description": "Отписаться от уведомлений"},
         ],

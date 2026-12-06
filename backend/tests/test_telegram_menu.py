@@ -6,7 +6,7 @@ from uuid import uuid4
 
 import httpx2
 import pytest
-from pydantic import SecretStr, ValidationError
+from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.config import TelegramSettings
@@ -14,15 +14,14 @@ from app.crud.moderation_control import autoban_enabled, player_poll_seconds
 from app.models import Decision, RustAppRequest
 from app.services.moderation import telegram_menu
 from app.services.moderation.facts import Patterns
-from app.services.moderation.telegram_menu import RESTRICTED, route_update
+from app.services.moderation.telegram_menu import PRIVATE_CHAT_ONLY, route_update
 from app.workers.notify_telegram import listen
 
-ADMIN = 1234
-GUEST = 4321
-ADMIN_ENV = "APP_TELEGRAM_ADMIN_USER_IDS"
+USER = 1234
+ANOTHER_USER = 4321
 
 
-def message(text, user=ADMIN, *, chat_type="private", chat_id=None):
+def message(text, user=USER, *, chat_type="private", chat_id=None):
     return {"message": {
         "chat": {"id": user if chat_id is None else chat_id, "type": chat_type},
         "from": {"id": user, "is_bot": False},
@@ -30,7 +29,7 @@ def message(text, user=ADMIN, *, chat_type="private", chat_id=None):
     }}
 
 
-def callback(action, user=ADMIN, *, chat_type="private", chat_id=None):
+def callback(action, user=USER, *, chat_type="private", chat_id=None):
     return {"callback_query": {
         "id": "callback-id",
         "message": {
@@ -42,37 +41,20 @@ def callback(action, user=ADMIN, *, chat_type="private", chat_id=None):
     }}
 
 
-def test_telegram_admin_ids_are_a_strict_allowlist(monkeypatch):
-    monkeypatch.setenv(ADMIN_ENV, '[1234,4321,1234]')
-    assert TelegramSettings(_secrets_dir=None).telegram_admin_user_ids == {ADMIN, GUEST}
-    monkeypatch.setenv(ADMIN_ENV, '["1234"]')
-    with pytest.raises(ValidationError):
-        TelegramSettings(_secrets_dir=None)
-    monkeypatch.delenv(ADMIN_ENV)
-    assert not TelegramSettings(_secrets_dir=None).telegram_admin_user_ids
-
-
-async def test_untrusted_updates_cannot_read_or_change_moderation():
-    settings = TelegramSettings(telegram_admin_user_ids={ADMIN}, _secrets_dir=None)
+async def test_menu_rejects_group_and_mismatched_callback_chats():
+    settings = TelegramSettings(_secrets_dir=None)
     for action in ("autoban:off", "interval:30", "stats", "decision:bans:1"):
         for unauthorized in (
-            callback(action, GUEST),
-            callback(action, ADMIN, chat_type="supergroup", chat_id=-10),
-            callback(action, ADMIN, chat_id=GUEST),
+            callback(action, USER, chat_type="supergroup", chat_id=-10),
+            callback(action, USER, chat_id=ANOTHER_USER),
         ):
             reply = await route_update(None, unauthorized, "rustbot", settings)
-            assert reply.alert == RESTRICTED and reply.view is None
-    reply = await route_update(None, message("/menu", GUEST), "rustbot", settings)
-    assert reply.view.text == RESTRICTED and reply.view.keyboard is None
+            assert reply.alert == PRIVATE_CHAT_ONLY and reply.view is None
     group = message("/menu", chat_type="group")
     assert await route_update(None, group, "rustbot", settings) is None
     assert await route_update(None, message("/menu@another_bot"), "rustbot", settings) is None
-    reply = await route_update(None, message("/id", GUEST), "rustbot", settings)
-    assert reply.view.text == f"Ваш Telegram ID: {GUEST}"
     reply = await route_update(None, callback("interval:31"), "rustbot", settings)
     assert reply.view is None and "устарела" in reply.alert
-    disabled = TelegramSettings(telegram_admin_user_ids=set(), _secrets_dir=None)
-    assert (await route_update(None, callback("autoban:off"), "rustbot", disabled)).view is None
 
 
 def callbacks(payload):
@@ -85,9 +67,7 @@ async def test_menu_handles_commands_and_callbacks_against_postgresql(monkeypatc
     project = uuid4().int % (2**29) + 1
     engine = create_async_engine(os.environ["MODERATION_TEST_DB_URL"])
     sessions = async_sessionmaker(engine)
-    settings = TelegramSettings(
-        rustapp_project_id=project, telegram_admin_user_ids={ADMIN}, _secrets_dir=None
-    )
+    settings = TelegramSettings(rustapp_project_id=project, _secrets_dir=None)
     now = datetime(2035, 3, 15, 12, 5, 10, tzinfo=UTC)
 
     class FixedClock(datetime):
@@ -132,7 +112,9 @@ async def test_menu_handles_commands_and_callbacks_against_postgresql(monkeypatc
             callback("bans"),
             callback(f"decision:bans:{issued_id}"),
             callback(f"decision:decisions:{other_id}"),
-            callback("autoban:off", GUEST),
+            message("/menu", ANOTHER_USER),
+            callback("autoban:off", ANOTHER_USER),
+            callback("autoban:on", USER, chat_type="group", chat_id=-50),
         ], start=80))
         next_offset = None
         replies = []
@@ -158,7 +140,7 @@ async def test_menu_handles_commands_and_callbacks_against_postgresql(monkeypatc
                 result = True
             else:
                 assert method in {"sendMessage", "editMessageText"}
-                assert payload["chat_id"] == ADMIN
+                assert payload["chat_id"] in {USER, ANOTHER_USER}
                 if method == "editMessageText":
                     assert payload["message_id"] == 17
                 assert "parse_mode" not in payload
@@ -171,7 +153,7 @@ async def test_menu_handles_commands_and_callbacks_against_postgresql(monkeypatc
                 async with asyncio.timeout(5):
                     await listen(sessions, http, SecretStr("test"), settings)
 
-        assert len(replies) == 11 and len(answers) == 11
+        assert len(replies) == 13 and len(answers) == 12
         assert "autoban:off" in callbacks(replies[0])
         assert "autoban:on" in callbacks(replies[1])
         assert "autoban:on" in callbacks(replies[2])
@@ -184,13 +166,16 @@ async def test_menu_handles_commands_and_callbacks_against_postgresql(monkeypatc
                                              f"decision:decisions:{issued_id}"]
         assert callbacks(replies[8]) == [f"decision:bans:{issued_id}", "bans", "menu"]
         detail = replies[9]["text"]
-        for text in ["Бан RustApp: №887", "Исходный бан: №77", "Проверено вручную", "03.2035"]:
+        for text in ["Бан RustApp: №887", "Исходный бан: №77", "Чит подтверждён", "03.2035"]:
             assert text in detail
+        assert "Проверено вручную" not in detail
         assert "ban-view-id=887" in replies[9]["reply_markup"]["inline_keyboard"][0][0]["url"]
         assert replies[10]["text"] == "Решение не найдено."
-        assert answers[-1]["show_alert"] and answers[-1]["text"] == RESTRICTED
+        assert "autoban:off" in callbacks(replies[11]) and replies[11]["chat_id"] == ANOTHER_USER
+        assert "autoban:on" in callbacks(replies[12]) and replies[12]["chat_id"] == ANOTHER_USER
+        assert answers[-1]["show_alert"] and answers[-1]["text"] == PRIVATE_CHAT_ONLY
         async with sessions() as db:
-            assert await autoban_enabled(db, project)
+            assert not await autoban_enabled(db, project)
             assert await autoban_enabled(db, project + 1)
             assert await player_poll_seconds(db, project) == 60
             assert await player_poll_seconds(db, project + 1) == 150

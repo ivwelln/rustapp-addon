@@ -1,4 +1,4 @@
-"""Private moderation console for the Telegram bot."""
+"""Moderation console for direct chats with the Telegram bot."""
 
 import logging
 import re
@@ -24,7 +24,7 @@ from app.services.moderation.subscriptions import handle_subscription
 logger = logging.getLogger(__name__)
 POLL_OPTIONS = (30, 60, 90, 120, 150)
 RECENT_LIMIT = 8
-RESTRICTED = "Управление доступно только разрешённым модераторам в личном чате с ботом."
+PRIVATE_CHAT_ONLY = "Откройте личный чат с ботом и отправьте /menu."
 STATES = {
     "pending": "Ожидает отправки", "sending": "На сверке", "confirmed": "Бан подтверждён",
     "superseded": "Уже заблокирован", "failed": "Ошибка", "cancelled": "Не отправлено",
@@ -165,7 +165,7 @@ def format_time(value: object) -> str:
 
 
 def show_decision(row: Decision, kind: str) -> View:
-    data = decision_details(row)
+    data = decision_details(row, public=True)
     pattern = data["pattern"]
     lines = [
         f"Решение №{row.id} · {pattern}",
@@ -181,8 +181,6 @@ def show_decision(row: Decision, kind: str) -> View:
     lines.extend(("", f"Основание: {data['reason'][:500] or '—'}"))
     if data["verdict"]:
         lines.append(f"Вердикт модератора: {VERDICTS.get(data['verdict'], '—')}")
-    if data["verdict_note"]:
-        lines.append(f"Комментарий: {data['verdict_note'][:350]}")
     if check := data["eligibility"]:
         outcome = check.get("outcome", "")
         lines.append(f"Проверка перед отправкой: {OUTCOMES.get(outcome, outcome)[:160]}")
@@ -249,17 +247,17 @@ async def action_view(db: AsyncSession, project: int, action: str) -> View | Non
 async def route_update(
     db: AsyncSession, update: dict, username: str, settings: TelegramSettings
 ) -> Reply | None:
-    project, admins = settings.rustapp_project_id, settings.telegram_admin_user_ids
+    project = settings.rustapp_project_id
     callback = update.get("callback_query")
     if isinstance(callback, dict):
         query_id, message = callback.get("id"), callback.get("message")
         if not isinstance(query_id, str) or not query_id:
             return None
         if not isinstance(message, dict):
-            return Reply(query_id=query_id, alert=RESTRICTED)
+            return Reply(query_id=query_id, alert=PRIVATE_CHAT_ONLY)
         actor = private_sender(message, callback.get("from"))
-        if actor not in admins:
-            return Reply(query_id=query_id, alert=RESTRICTED)
+        if actor is None:
+            return Reply(query_id=query_id, alert=PRIVATE_CHAT_ONLY)
         message_id, action = message.get("message_id"), callback.get("data")
         if type(message_id) is not int or message_id <= 0 or not isinstance(action, str):
             return Reply(query_id=query_id, alert="Эта кнопка устарела. Откройте /menu.")
@@ -278,17 +276,15 @@ async def route_update(
     if recipient and recipient.casefold() != username:
         return None
     actor = private_sender(message, message.get("from"))
-    if command in {"/menu", "/id"}:
+    if command == "/menu":
         if actor is None:
             return None
-        if command == "/id":
-            return Reply(actor, View(f"Ваш Telegram ID: {actor}"))
-        return Reply(actor, await home(db, project) if actor in admins else View(RESTRICTED))
+        return Reply(actor, await home(db, project))
     result = await handle_subscription(db, update, username)
     if result is None:
         return None
     chat_id, subscription = result
-    if command == "/start" and actor in admins:
+    if command == "/start" and actor is not None:
         menu = await home(db, project)
         return Reply(chat_id, View(f"{subscription}\n\n{menu.text}", menu.keyboard))
     return Reply(chat_id, View(subscription))

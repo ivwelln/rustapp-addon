@@ -1,5 +1,4 @@
 from functools import lru_cache
-from typing import Annotated
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -65,4 +64,3 @@ class TelegramSettings(BaseSettings):
 
     telegram_bot_token: SecretStr | None = Field(default=None, min_length=1)
     rustapp_project_id: int = Field(default=9867, gt=0)
-    telegram_admin_user_ids: frozenset[Annotated[int, Field(strict=True, gt=0)]] = frozenset()

@@ -71,6 +71,7 @@ async def test_bot_registers_chat_from_telegram_and_stops_on_command():
             name = "Игрок" if update_id == 50 else "Новое имя"
             message = {
                 "chat": {"id": chat_id, "type": "private", "first_name": name},
+                "from": {"id": chat_id, "is_bot": False},
                 "text": text,
             }
             return httpx2.Response(
@@ -93,6 +94,7 @@ async def test_bot_registers_chat_from_telegram_and_stops_on_command():
                     await listen(sessions, http, SecretStr("123:test-token"), TelegramSettings())
         assert len(replies) == 3 and subscription_keys[0] == subscription_keys[1]
         assert "Подписка включена" in replies[0]
+        assert "Управление RustApp" in replies[0]
         assert "Подписка отключена" in replies[2]
     finally:
         async with sessions.begin() as db:
