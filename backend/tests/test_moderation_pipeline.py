@@ -146,6 +146,8 @@ async def test_unknown_afk_player_gets_only_targeted_profile_and_bounded_retry()
         "kd_tied",
         "p09_kd_losing",
         "incomplete_combat",
+        "combat_outside_window",
+        "combat_missing_evidence",
         "late_cheat_report",
         "late_p11_report",
         "p13_whitelisted_victim",
@@ -328,7 +330,21 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
                     }
                     for event_id in range(deaths)
                 )
-            limit = 3 if outcome == "p09_kd_losing" else 25
+            if outcome == "combat_outside_window":
+                events.extend(
+                    {
+                        **feed[0],
+                        "id": 100 + i,
+                        "created_at": at,
+                        "initiator": feed[0]["target"],
+                        "target": feed[0]["initiator"],
+                    }
+                    for i, at in enumerate((lower - 1, upper + 1, upper + 2, upper + 3))
+                )
+            if outcome == "combat_missing_evidence":
+                events.pop()
+            events.sort(key=lambda kill: kill["created_at"], reverse=True)
+            limit = 3 if outcome in {"p09_kd_losing", "combat_outside_window"} else 25
             data = {
                 "page": page,
                 "limit": limit,
@@ -499,6 +515,7 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
                 "kd_tied": "non_positive_kd",
                 "p09_kd_losing": "non_positive_kd",
                 "incomplete_combat": "combat_unavailable",
+                "combat_missing_evidence": "combat_unavailable",
             }.get(outcome)
             if expected_guard is not None:
                 requests.clear()

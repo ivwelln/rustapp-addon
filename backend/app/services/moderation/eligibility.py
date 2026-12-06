@@ -61,9 +61,20 @@ async def verify_ban_kd(
         if start > end:
             raise RustAppResponseError("Некорректное боевое окно")
         kills, deaths = await pvp_counts(
-            client, decision.project_id, decision.server_id, decision.steam_id, start, end
+            client,
+            decision.project_id,
+            decision.server_id,
+            decision.steam_id,
+            start,
+            end,
+            expected_kills={
+                kill["id"] for kill in evidence["kills"] if start <= kill["created_at"] <= end
+            },
         )
-    except (RustAppResponseError, ValueError):
+    except RustAppResponseError as exc:
+        check["diagnostic"] = str(exc)
+        outcome = "combat_unavailable"
+    except ValueError:
         outcome = "combat_unavailable"
     except RustAppHTTPError as exc:
         if exc.status_code not in (400, 404, 422):
