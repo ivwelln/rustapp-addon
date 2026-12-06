@@ -69,6 +69,7 @@ async def test_dashboard_project_info_uses_scoped_sanitized_snapshots(monkeypatc
     sessions = async_sessionmaker(engine)
     monkeypatch.setattr(app.state, "dashboard_sessions", sessions, raising=False)
     monkeypatch.setattr(app.state, "dashboard_project", project, raising=False)
+    monkeypatch.setattr(app.state, "dashboard_server", 321, raising=False)
     monkeypatch.setattr(app.state, "dashboard_public", True, raising=False)
     monkeypatch.setattr(app.state, "dashboard_updates", DashboardUpdates(), raising=False)
     try:
@@ -97,6 +98,7 @@ async def test_dashboard_project_info_uses_scoped_sanitized_snapshots(monkeypatc
             assert (await client.get("/ready")).status_code == 200
             response = await client.get("/api/dashboard")
         assert response.status_code == 200
+        assert response.json()["moderation_server_id"] == 321
         details = response.json()["project_details"]
         assert set(details) == {"profile", "court", "tariff"}
         for item in details.values():
@@ -333,7 +335,7 @@ async def test_dashboard_is_local_and_assets_are_served():
     transport = httpx2.ASGITransport(app=app)
     async with httpx2.AsyncClient(base_url="http://127.0.0.1", transport=transport) as client:
         page = await client.get("/")
-        assert page.status_code == 200 and "Игроки и модерация" in page.text
+        assert page.status_code == 200 and "Обзор проекта" in page.text
         assert page.headers["cache-control"] == "no-store"
         assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
         assert "https://avatars.akamai.steamstatic.com" in page.headers["content-security-policy"]
@@ -346,6 +348,37 @@ async def test_dashboard_is_local_and_assets_are_served():
         assert (await client.get("/dashboard-assets/dashboard.css")).status_code == 200
         external = await client.get("/api/dashboard", headers={"Host": "other.example"})
         assert external.status_code == 403
+
+
+@pytest.mark.parametrize("public", [False, True])
+async def test_dashboard_pages_have_direct_links_and_one_active_section(monkeypatch, public):
+    monkeypatch.setattr(app.state, "dashboard_public", public, raising=False)
+    pages = {
+        "/": ("overview", "Обзор проекта"),
+        "/players": ("players", "Игроки"),
+        "/decisions": ("decisions", "Решения модерации"),
+        "/rules": ("rules", "Правила модерации"),
+        "/telegram": ("telegram", "Подписчики Telegram"),
+    }
+    base_url = "https://panel.example.com" if public else "http://127.0.0.1"
+    transport = httpx2.ASGITransport(app=app)
+    async with httpx2.AsyncClient(base_url=base_url, transport=transport) as client:
+        for path, (active, title) in pages.items():
+            response = await client.get(path)
+            assert response.status_code == 200
+            html = response.text
+            assert f"<title>{title} · RustApp</title>" in html
+            assert f'data-current-page="{active}"' in html
+            assert f'data-nav="{active}" aria-current="page"' in html
+            assert html.count('aria-current="page"') == 1
+            for href, (page, _) in pages.items():
+                link = f'href="{href}" class="nav-link" data-nav="{page}"'
+                assert link in html
+                expected = "" if page == active else "hidden"
+                assert f'data-page="{page}" aria-labelledby="{page}-title" {expected}>' in html
+        assert (await client.get("/not-a-dashboard-page")).status_code == 404
+        if public:
+            assert (await client.put("/players")).status_code == 405
 
 
 async def test_dashboard_reports_unavailable_when_database_connection_fails(monkeypatch):

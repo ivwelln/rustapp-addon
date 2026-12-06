@@ -2,63 +2,145 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
   <meta name="robots" content="noindex">
   <meta name="description" content="Игроки, решения модерации и статистика проекта RustApp.">
-  <title>Мониторинг RustApp</title>
+  <title>$title · RustApp</title>
   <link rel="icon" href="/dashboard-assets/rustapp.ico">
   <link rel="stylesheet" href="/dashboard-assets/dashboard.css">
   <script src="/dashboard-assets/dashboard.js" defer></script>
   <script type="module" src="/dashboard-assets/rustapp-logo.js"></script>
 </head>
-<body>
-  <a class="skip-link button-sm" href="#workspace">К списку игроков</a>
+<body data-current-page="$page">
+  <a class="skip-link button-sm" href="#dashboard-main">К содержимому</a>
   <header class="topbar">
-    <nav class="bar-content" aria-label="Навигация по панели">
-      <a href="/" class="brand body-4" aria-current="page">
+    <div class="bar-content">
+      <a href="/" class="brand body-4" data-home-link>
         <span id="rustapp-logo" class="brand-logo" aria-hidden="true">
           <span class="brand-logo-mark"></span>
           <canvas></canvas>
         </span>
         RustApp
       </a>
-      <a class="caption-1" href="#workspace">Игроки</a>
-      <a class="caption-1" href="#summary">Сводка</a>
-      <a class="caption-1" href="#rules">Правила</a>
-    </nav>
-  </header>
-  <noscript><p class="notice">Для живых данных включите JavaScript.</p></noscript>
-  <main class="shell">
-    <div class="intro">
-      <div>
-        <h1>Игроки и модерация</h1>
-        <div class="intro-meta caption-2">
-          <p id="project-meta"></p>
-          <p id="read-only" hidden>Только просмотр</p>
-          <button id="remote-admin" class="refresh button-sm" type="button" hidden>Войти в управление</button>
-          <p class="connection" id="connection" data-state="wait" role="status">
-            <span id="connection-label">Подключение</span>
-          </p>
-        </div>
-        <a class="caption-2 section-link" href="#decisions">Решения модерации</a>
-        <a class="caption-2 section-link" href="#subscriptions">Подписчики Telegram</a>
-      </div>
+      <nav class="page-nav" aria-label="Разделы панели">
+        <a href="/" class="nav-link" data-nav="overview" $overview_current>
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 15l3-4 3 2 4-5"/></svg>
+          <span>Обзор</span>
+        </a>
+        <a href="/players" class="nav-link" data-nav="players" $players_current>
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 19v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2M16 5a3 3 0 0 1 0 6m2 3a4 4 0 0 1 3 4v1"/></svg>
+          <span>Игроки</span>
+        </a>
+        <a href="/decisions" class="nav-link" data-nav="decisions" $decisions_current>
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 8 3v5c0 5-3.5 8-8 10-4.5-2-8-5-8-10V6l8-3Z"/><path d="m9 12 2 2 4-4"/></svg>
+          <span>Решения</span>
+        </a>
+        <a href="/rules" class="nav-link" data-nav="rules" $rules_current>
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6v14M3 5h4a5 5 0 0 1 5 3 5 5 0 0 1 5-3h4v13h-4a5 5 0 0 0-5 2 5 5 0 0 0-5-2H3Z"/></svg>
+          <span>Правила</span>
+        </a>
+        <a href="/telegram" class="nav-link" data-nav="telegram" $telegram_current>
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21 4-4 16-5-5-4 4 1-6 8-6-10 5-4-2 18-6Z"/></svg>
+          <span>Telegram</span>
+        </a>
+      </nav>
     </div>
+  </header>
+  <main class="shell" id="dashboard-main" tabindex="-1">
+    <div class="dashboard-meta caption-2">
+      <p id="project-meta"></p>
+      <p id="read-only" hidden>Только просмотр</p>
+      <p class="connection" id="connection" data-state="wait" role="status" hidden>
+        <span id="connection-label"></span>
+      </p>
+      <button id="remote-admin" class="refresh button-sm" type="button" hidden>Войти в управление</button>
+    </div>
+    <noscript><p class="notice body-6">Для живых данных включите JavaScript. Справочник правил доступен без него.</p></noscript>
     <p id="error" class="notice body-6" role="status" hidden></p>
-    <section class="panel project-overview" aria-labelledby="project-overview-title">
-      <h2 id="project-overview-title">О проекте</h2>
-      <dl class="project-facts" id="project-facts" hidden>
-        <div id="project-plan-row" hidden><dt>Тариф RustApp</dt><dd id="project-plan"></dd></div>
-        <div id="project-expiry-row" hidden><dt>Действует до</dt><dd id="project-expiry"></dd></div>
-        <div id="project-players-row" hidden><dt>Игроки по тарифу</dt><dd id="project-players"></dd></div>
-        <div id="project-quota-row" hidden><dt>Серверы по тарифу</dt><dd id="project-quota"></dd></div>
-        <div id="project-servers-row" hidden><dt>Серверов в проекте</dt><dd id="project-servers"></dd></div>
-        <div id="project-created-row" hidden><dt>Проект создан</dt><dd id="project-created"></dd></div>
-      </dl>
-      <p id="project-status" class="project-status caption-2">Ожидаем сведения RustApp</p>
+    <section class="dashboard-page" data-page="overview" aria-labelledby="overview-title" $overview_hidden>
+      <div class="intro">
+        <h1 id="overview-title" tabindex="-1">Обзор проекта</h1>
+        <p>Сведения о сервере, управление модерацией и нагрузка на RustApp.</p>
+      </div>
+      <section class="panel project-overview" aria-labelledby="project-overview-title">
+        <h2 id="project-overview-title">Проект и сервер</h2>
+        <dl class="project-facts" id="project-facts" hidden>
+          <div id="project-server-row" hidden><dt>Сервер наблюдения</dt><dd id="project-server"></dd></div>
+          <div id="project-plan-row" hidden><dt>Тариф RustApp</dt><dd id="project-plan"></dd></div>
+          <div id="project-expiry-row" hidden><dt>Действует до</dt><dd id="project-expiry"></dd></div>
+          <div id="project-players-row" hidden><dt>Игроки по тарифу</dt><dd id="project-players"></dd></div>
+          <div id="project-quota-row" hidden><dt>Серверы по тарифу</dt><dd id="project-quota"></dd></div>
+          <div id="project-servers-row" hidden><dt>Серверов в проекте</dt><dd id="project-servers"></dd></div>
+          <div id="project-created-row" hidden><dt>Проект создан</dt><dd id="project-created"></dd></div>
+        </dl>
+        <p id="project-status" class="project-status caption-2">Ожидаем сведения RustApp</p>
+      </section>
+      <div class="overview-grid">
+        <section class="panel settings" aria-labelledby="settings-title">
+          <h2 id="settings-title">Настройки модерации</h2>
+          <div class="metrics settings-grid">
+            <article class="metric">
+              <h3>Очередь проверок</h3><strong id="queue">…</strong>
+              <p id="ready">Готовы к проверке: …</p>
+              <form id="poll-form">
+                <div class="interval-label">
+                  <label for="poll-seconds">Интервал</label>
+                  <output id="poll-value" for="poll-seconds">—</output>
+                </div>
+                <div class="interval-controls">
+                  <input id="poll-seconds" type="range" min="30" max="180" step="1" value="150" disabled>
+                  <div class="interval-bounds" aria-hidden="true"><span>30 с</span><span>180 с</span></div>
+                  <button id="poll-save" type="submit" class="refresh button-sm" disabled>Сохранить</button>
+                </div>
+                <p id="poll-current" hidden></p>
+                <p id="poll-message" class="setting-message" role="status" hidden></p>
+              </form>
+            </article>
+            <article class="metric">
+              <h3>Автобаны</h3><strong id="autoban-state">…</strong>
+              <button id="autoban-toggle" class="refresh button-sm" type="button" disabled>Изменить</button>
+              <p id="autoban-message" class="setting-message" role="status" hidden></p>
+            </article>
+          </div>
+        </section>
+        <section class="panel traffic" aria-labelledby="traffic-title">
+          <div class="panel-head">
+            <h2 id="traffic-title">Запросы к RustApp</h2>
+            <div class="traffic-total"><strong id="requests">…</strong><span>за последний час</span></div>
+          </div>
+          <div class="plot">
+            <canvas id="chart" aria-label="Количество запросов за последние 60 минут" role="img"></canvas>
+            <p id="chart-empty" hidden>За последний час запросов не было</p>
+          </div>
+          <div class="axis" aria-hidden="true"><span>−60 мин</span><span>−30 мин</span><span>Сейчас</span></div>
+        </section>
+      </div>
     </section>
-    <div class="workspace" id="workspace">
+    <section class="dashboard-page" data-page="players" aria-labelledby="players-title" $players_hidden>
+      <div class="intro">
+        <h1 id="players-title" tabindex="-1">Игроки</h1>
+        <p>Онлайн, AFK, белый список и данные последних проверок.</p>
+      </div>
+      <div class="player-stats">
+        <section class="panel metrics" aria-label="Число игроков">
+          <article class="metric">
+            <h2>На серверах</h2><strong id="online-total">…</strong>
+            <p id="online-detail">Онлайн и AFK</p>
+          </article>
+          <article class="metric">
+            <h2>Белый список</h2><strong id="trusted">…</strong>
+            <p id="trusted-detail">Аккаунтов на проекте</p>
+          </article>
+        </section>
+        <section class="panel archive" aria-labelledby="archive-title">
+          <h2 id="archive-title">Записи в базе</h2>
+          <dl class="archive-totals">
+            <div><dt>Игроки</dt><dd id="stored-players">…</dd></div>
+            <div><dt>Убийства</dt><dd id="stored-kills">…</dd></div>
+          </dl>
+        </section>
+      </div>
       <section class="panel activity" aria-labelledby="activity-title">
         <div class="panel-head">
           <div><h2 id="activity-title">Игроки на серверах</h2><p id="updated">Ожидаем данные</p></div>
@@ -85,107 +167,69 @@
           <span>K/D за 24 ч по собранной боевой ленте</span>
         </div>
       </section>
-
-      <aside class="sidebar" id="summary" aria-label="Статистика проекта">
-        <section class="panel metrics" aria-label="Сводка">
-          <article class="metric">
-            <h2>На серверах</h2><strong id="online-total">…</strong>
-            <p id="online-detail">Онлайн и AFK</p>
-          </article>
-          <article class="metric">
-            <h2>Очередь проверок</h2><strong id="queue">…</strong>
-            <p id="ready">Готовы к проверке: …</p>
-            <form id="poll-form">
-              <div class="interval-label">
-                <label for="poll-seconds">Интервал</label>
-                <output id="poll-value" for="poll-seconds">—</output>
-              </div>
-              <div class="interval-controls">
-                <input id="poll-seconds" type="range" min="30" max="180" step="1" value="150" disabled>
-                <div class="interval-bounds" aria-hidden="true"><span>30 с</span><span>180 с</span></div>
-                <button id="poll-save" type="submit" class="refresh button-sm" disabled>Сохранить</button>
-              </div>
-              <p id="poll-current" hidden></p>
-              <p id="poll-message" class="setting-message" role="status" hidden></p>
-            </form>
-          </article>
-          <article class="metric">
-            <h2>Белый список</h2><strong id="trusted">…</strong>
-            <p id="trusted-detail">Аккаунтов на проекте</p>
-          </article>
-          <article class="metric">
-            <h2>Автобаны</h2><strong id="autoban-state">…</strong>
-            <button id="autoban-toggle" class="refresh button-sm" type="button" disabled>Изменить</button>
-            <p id="autoban-message" class="setting-message" role="status" hidden></p>
-          </article>
-        </section>
-
-        <section class="panel traffic" aria-labelledby="traffic-title">
-          <div class="panel-head">
-            <h2 id="traffic-title">Запросы к RustApp</h2>
-            <div class="traffic-total"><strong id="requests">…</strong><span>за последний час</span></div>
-          </div>
-          <div class="plot">
-            <canvas id="chart" aria-label="Количество запросов за последние 60 минут" role="img"></canvas>
-            <p id="chart-empty" hidden>За последний час запросов не было</p>
-          </div>
-          <div class="axis" aria-hidden="true"><span>−60 мин</span><span>−30 мин</span><span>Сейчас</span></div>
-        </section>
-        <section class="panel archive" aria-labelledby="archive-title">
-          <h2 id="archive-title">Записи в базе</h2>
-          <dl class="archive-totals">
-            <div><dt>Игроки</dt><dd id="stored-players">…</dd></div>
-            <div><dt>Убийства</dt><dd id="stored-kills">…</dd></div>
-          </dl>
-        </section>
-      </aside>
-    </div>
-    <section class="panel activity dashboard-section" id="decisions" aria-labelledby="decisions-title">
-      <div class="panel-head">
-        <h2 id="decisions-title">Решения модерации</h2>
-        <span id="decision-count" class="decision-count caption-2" hidden></span>
-      </div>
-      <div class="table-tools">
-        <input class="dashboard-search" id="decision-search" type="search" placeholder="SteamID" aria-label="Поиск решений по SteamID" autocapitalize="off" spellcheck="false">
-      </div>
-      <div class="table-scroll" tabindex="0" role="region" aria-label="Таблица решений модерации">
-        <table role="table">
-          <thead role="rowgroup"><tr role="row">
-            <th scope="col">SteamID</th><th scope="col">Правило и основание</th><th scope="col">Статус</th><th scope="col">Срабатывание</th>
-          </tr></thead>
-          <tbody id="decision-rows" role="rowgroup"></tbody>
-        </table>
-      </div>
-      <p id="decision-empty" class="table-empty">Ожидаем данные…</p>
     </section>
-    <section class="panel activity dashboard-section" id="subscriptions" aria-labelledby="subscriptions-title">
-      <div class="panel-head">
-        <div><h2 id="subscriptions-title">Подписчики Telegram</h2><p id="telegram-total" hidden></p></div>
+    <section class="dashboard-page" data-page="decisions" aria-labelledby="decisions-title" $decisions_hidden>
+      <div class="intro">
+        <h1 id="decisions-title" tabindex="-1">Решения модерации</h1>
+        <p>Основания блокировок, результаты проверок и вердикты.</p>
       </div>
-      <div class="table-tools">
-        <input class="dashboard-search" id="telegram-search" type="search" placeholder="Имя или номер подписки" aria-label="Поиск подписчиков" autocapitalize="off" spellcheck="false">
-      </div>
-      <ul id="telegram-list" class="telegram-list"></ul>
-      <p id="telegram-empty" class="table-empty">Ожидаем данные…</p>
+      <section class="panel activity" aria-labelledby="decision-list-title">
+        <div class="panel-head">
+          <h2 id="decision-list-title">Последние решения</h2>
+          <span id="decision-count" class="decision-count caption-2" hidden></span>
+        </div>
+        <div class="table-tools">
+          <input class="dashboard-search" id="decision-search" type="search" placeholder="SteamID" aria-label="Поиск решений по SteamID" autocapitalize="off" spellcheck="false">
+        </div>
+        <div class="table-scroll" tabindex="0" role="region" aria-label="Таблица решений модерации">
+          <table role="table">
+            <thead role="rowgroup"><tr role="row">
+              <th scope="col">SteamID</th><th scope="col">Правило и основание</th><th scope="col">Статус</th><th scope="col">Срабатывание</th>
+            </tr></thead>
+            <tbody id="decision-rows" role="rowgroup"></tbody>
+          </table>
+        </div>
+        <p id="decision-empty" class="table-empty">Ожидаем данные…</p>
+      </section>
     </section>
-    <section class="rules-guide" id="rules" aria-labelledby="rules-title">
-      <h2 id="rules-title">Правила модерации</h2>
-      <p class="body-6">Пороги по умолчанию для пиратских аккаунтов вне белого списка.</p>
-      <dl class="rules-list">
-        <div><dt><span>P01</span> Дата регистрации Steam</dt><dd>Фиксирует разницу до 60 секунд с датой регистрации ранее заблокированного аккаунта. Самостоятельно бан не выдаёт.</dd></div>
-        <div><dt><span>P02</span> Совпадение после недавнего бана</dt><dd>Использует совпадение P01, если профиль появился в течение календарного месяца после того же бана. Для автобана у обоих правил должно быть включено действие «бан».</dd></div>
-        <div><dt><span>P03</span> Серия сразу после входа</dt><dd>Закрытый профиль Steam без даты регистрации и три разные жертвы за первые 10 минут первой игровой сессии.</dd></div>
-        <div><dt><span>P04</span> Вход после бана на том же сервере</dt><dd>Закрытый профиль Steam без даты регистрации и подключение новичка в течение 15 минут после бана другого пиратского аккаунта на этом сервере.</dd></div>
-        <div><dt><span>P05</span> Убийства в голову с дистанции</dt><dd>Три разные жертвы убиты в голову с расстояния от 50 метров за 30 минут.</dd></div>
-        <div><dt><span>P06</span> Попадания только в голову</dt><dd>Три разные жертвы за 30 минут. Каждая убита в голову и получила минимум два попадания с уроном, все в голову. В том же окне есть репорт за чит.</dd></div>
-        <div><dt><span>P07</span> Доля убийств в голову</dt><dd>За 30 минут минимум пять убийств с 20 м, не менее 80% в голову. Требуются полное покрытие ленты и репорт за чит в том же окне.</dd></div>
-        <div><dt><span>P09</span> Серия в первый час на проекте</dt><dd>Четыре разные жертвы за любые 30 минут в первый час после создания профиля на проекте. Часть тела любая.</dd></div>
-        <div><dt><span>P10</span> Две серии попаданий в голову</dt><dd>За пять минут две разные жертвы убиты в голову с 10 м. По каждой минимум три попадания с уроном в разные моменты, все в голову.</dd></div>
-        <div><dt><span>P11</span> Жалобы от двух жертв</dt><dd>За 30 минут две разные жертвы пожаловались на чит в течение пяти минут после своей смерти. Текущее подключение к серверу длится меньше часа.</dd></div>
-        <div><dt><span>P12</span> Четыре жертвы за десять минут</dt><dd>Четыре разные жертвы за десять минут. Минимум две убиты в голову и минимум две с 50 м.</dd></div>
-        <div><dt><span>P13</span> Ранняя серия с закрытым Steam</dt><dd>PJSC Rostelecom, Россия, Тамбов и закрытый Steam без даты регистрации. В первые пять минут убит подключённый игрок из белого списка или в первые десять минут убиты три разные жертвы.</dd></div>
-      </dl>
-      <p>В P05–P07 учитываются винтовки, ПП и пулемёты из списка проекта. В P10 и P12 также учитываются пистолеты.</p>
+    <section class="dashboard-page" data-page="rules" aria-labelledby="rules-title" $rules_hidden>
+      <div class="intro">
+        <h1 id="rules-title" tabindex="-1">Правила модерации</h1>
+        <p>Пороги по умолчанию для пиратских аккаунтов вне белого списка.</p>
+      </div>
+      <div class="panel rules-guide">
+        <dl class="rules-list">
+          <div><dt><span>P01</span> Дата регистрации Steam</dt><dd>Фиксирует разницу до 60 секунд с датой регистрации ранее заблокированного аккаунта. Самостоятельно бан не выдаёт.</dd></div>
+          <div><dt><span>P02</span> Совпадение после недавнего бана</dt><dd>Использует совпадение P01, если профиль появился в течение календарного месяца после того же бана. Для автобана у обоих правил должно быть включено действие «бан».</dd></div>
+          <div><dt><span>P03</span> Серия сразу после входа</dt><dd>Закрытый профиль Steam без даты регистрации и три разные жертвы за первые 10 минут первой игровой сессии.</dd></div>
+          <div><dt><span>P04</span> Вход после бана на том же сервере</dt><dd>Закрытый профиль Steam без даты регистрации и подключение новичка в течение 15 минут после бана другого пиратского аккаунта на этом сервере.</dd></div>
+          <div><dt><span>P05</span> Убийства в голову с дистанции</dt><dd>Три разные жертвы убиты в голову с расстояния от 50 метров за 30 минут.</dd></div>
+          <div><dt><span>P06</span> Попадания только в голову</dt><dd>Три разные жертвы за 30 минут. Каждая убита в голову и получила минимум два попадания с уроном, все в голову. В том же окне есть репорт за чит.</dd></div>
+          <div><dt><span>P07</span> Доля убийств в голову</dt><dd>За 30 минут минимум пять убийств с 20 м, не менее 80% в голову. Требуются полное покрытие ленты и репорт за чит в том же окне.</dd></div>
+          <div><dt><span>P09</span> Серия в первый час на проекте</dt><dd>Четыре разные жертвы за любые 30 минут в первый час после создания профиля на проекте. Часть тела любая.</dd></div>
+          <div><dt><span>P10</span> Две серии попаданий в голову</dt><dd>За пять минут две разные жертвы убиты в голову с 10 м. По каждой минимум три попадания с уроном в разные моменты, все в голову.</dd></div>
+          <div><dt><span>P11</span> Жалобы от двух жертв</dt><dd>За 30 минут две разные жертвы пожаловались на чит в течение пяти минут после своей смерти. Текущее подключение к серверу длится меньше часа.</dd></div>
+          <div><dt><span>P12</span> Четыре жертвы за десять минут</dt><dd>Четыре разные жертвы за десять минут. Минимум две убиты в голову и минимум две с 50 м.</dd></div>
+          <div><dt><span>P13</span> Ранняя серия с закрытым Steam</dt><dd>PJSC Rostelecom, Россия, Тамбов и закрытый Steam без даты регистрации. В первые пять минут убит подключённый игрок из белого списка или в первые десять минут убиты три разные жертвы.</dd></div>
+        </dl>
+        <p>В P05–P07 учитываются винтовки, ПП и пулемёты из списка проекта. В P10 и P12 также учитываются пистолеты.</p>
+      </div>
+    </section>
+    <section class="dashboard-page" data-page="telegram" aria-labelledby="telegram-title" $telegram_hidden>
+      <div class="intro">
+        <h1 id="telegram-title" tabindex="-1">Подписчики Telegram</h1>
+        <p>Аккаунты и группы, получающие уведомления об автобанах.</p>
+      </div>
+      <section class="panel activity" aria-labelledby="subscriptions-title">
+        <div class="panel-head">
+          <div><h2 id="subscriptions-title">Активные подписки</h2><p id="telegram-total" hidden></p></div>
+        </div>
+        <div class="table-tools">
+          <input class="dashboard-search" id="telegram-search" type="search" placeholder="Имя или номер подписки" aria-label="Поиск подписчиков" autocapitalize="off" spellcheck="false">
+        </div>
+        <ul id="telegram-list" class="telegram-list"></ul>
+        <p id="telegram-empty" class="table-empty">Ожидаем данные…</p>
+      </section>
     </section>
   </main>
   <dialog id="admin-dialog" aria-labelledby="admin-title">
