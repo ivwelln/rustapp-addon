@@ -234,6 +234,15 @@ function renderDecision(record) {
   if (record.eligibility) {
     const check = record.eligibility;
     const cancellation = {
+      review_rejected: "Вердикт модератора не подтверждает нарушение",
+      whitelisted: "Игрок в белом списке",
+      session_changed: "Игрок уже не в исходной активной сессии",
+      client_unconfirmed: "RustApp не подтвердил пиратский клиент",
+      server_changed: "Игрок не на сервере наблюдения",
+      report_session_expired: "Истекло допустимое время сессии для P11",
+      profile_changed: "Данные профиля больше не соответствуют условиям отправки",
+      reference_ban_unavailable: "Не подтверждён действующий исходный бан",
+      no_ban_rule: "Ни одно актуальное правило не разрешает отправку",
       has_teammate: "RustApp подтвердил наличие тиммейта",
       team_unavailable: "RustApp не подтвердил состав команды",
       non_positive_kd: "Смертей столько же или больше, чем убийств",
@@ -248,12 +257,16 @@ function renderDecision(record) {
     body.append(factsList([
       ["Проверка допуска к бану", evidenceDate(check.checked_at)],
       ["Причина отмены", record.state === "cancelled" ? cancellation[check.outcome] : null],
+      ["Подробности проверки", check.diagnostic],
+      ["Статус RustApp", check.http_status],
       ["Убийства / смерти", check.combat_kills == null ? null : `${check.combat_kills} / ${check.combat_deaths}`],
       ["Окно подсчёта", check.combat_from == null ? null : `${evidenceDate(check.combat_from)} — ${evidenceDate(check.combat_to)}`],
       ["Часы RustApp за 365 дней", hours],
       ["В том числе текущая сессия, ч", check.active_session_ms == null ? null : formatHours(check.active_session_ms)],
       ["Пиратский клиент подтверждён", check.pirated ? "Да" : null],
     ]));
+  } else if (record.state === "cancelled") {
+    body.append(element("p", "Причина отмены для этого решения не была сохранена."));
   }
   if (record.reason) body.append(element("p", record.reason));
   for (const rule of record.rules) {

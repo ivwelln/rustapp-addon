@@ -588,6 +588,12 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
                 async with sessions() as db:
                     row = await db.scalar(select(Decision).where(Decision.project_id == project))
                     assert row.state == "cancelled"
+                    assert row.eligibility["outcome"] == {
+                        "new_session": "session_changed",
+                        "other_server": "server_changed",
+                        "became_licensed": "client_unconfirmed",
+                        "unknown_license": "client_unconfirmed",
+                    }[outcome]
                 assert not submitted
                 return
             if outcome in {"missing_ip", "already_banned", "observe"}:

@@ -23,6 +23,8 @@ async def show(decision_id: int) -> None:
                     "state": row.state,
                     "primary_pattern": row.primary_pattern,
                     "rustapp_ban_id": row.external_id,
+                    "eligibility": row.eligibility,
+                    "verdict": row.verdict,
                     "patterns": row.matches,
                 },
                 ensure_ascii=False,
