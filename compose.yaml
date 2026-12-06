@@ -98,7 +98,6 @@ services:
       APP_RUSTAPP_PROJECT_ID:
       APP_MODERATION_SERVER_ID: ${APP_MODERATION_SERVER_ID:-163}
       APP_DASHBOARD_PUBLIC: "true"
-      APP_DASHBOARD_ADMIN_KEY_SHA256: ${APP_DASHBOARD_ADMIN_KEY_SHA256:-}
   web:
     profiles: ["hosting"]
     image: caddy:2-alpine

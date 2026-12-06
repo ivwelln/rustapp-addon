@@ -50,11 +50,9 @@
   <main class="shell" id="dashboard-main" tabindex="-1">
     <div class="dashboard-meta caption-2">
       <p id="project-meta"></p>
-      <p id="read-only" hidden>Только просмотр</p>
       <p class="connection" id="connection" data-state="wait" role="status" hidden>
         <span id="connection-label"></span>
       </p>
-      <button id="remote-admin" class="refresh button-sm" type="button" hidden>Войти в управление</button>
     </div>
     <noscript><p class="notice body-6">Для живых данных включите JavaScript. Справочник правил доступен без него.</p></noscript>
     <p id="error" class="notice body-6" role="status" hidden></p>
@@ -232,18 +230,6 @@
       </section>
     </section>
   </main>
-  <dialog id="admin-dialog" aria-labelledby="admin-title">
-    <div class="panel-head">
-      <h2 id="admin-title">Удалённое управление</h2>
-      <form method="dialog"><button class="refresh" type="submit">Закрыть</button></form>
-    </div>
-    <form id="admin-form" method="dialog">
-      <label for="admin-key">Ключ управления</label>
-      <input id="admin-key" type="password" minlength="64" maxlength="64" autocomplete="off" required>
-      <button id="admin-submit" class="refresh" type="submit">Войти</button>
-      <p id="admin-message" role="status" hidden></p>
-    </form>
-  </dialog>
   <dialog id="decision-card" aria-labelledby="decision-title">
     <div class="panel-head">
       <h2 id="decision-title">Решение модерации</h2>

@@ -75,7 +75,6 @@ button, .rustapp-link { transition: transform 300ms var(--curve); }
 .dashboard-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 12px; color: var(--muted); }
 #project-meta { color: var(--accent); overflow-wrap: anywhere; }
 #project-meta:empty { display: none; }
-#remote-admin { margin-inline-start: auto; }
 
 .skip-link { position: fixed; z-index: 10; inset: 8px auto auto 8px; padding: 8px 12px; background: var(--accent); color: var(--accent-text); border-radius: 8px; }
 .skip-link:not(:focus-visible) { clip-path: inset(50%); }
@@ -159,7 +158,7 @@ p, .metric p, .detail, .table-footer, .traffic-total span, .axis, .archive-total
 .panel-head p { margin-top: 4px; }
 .table-tools { padding-top: 0; }
 .decision-count { color: var(--warning); font-variant-numeric: tabular-nums; }
-#search, .dashboard-search, #admin-key, #decision-review :is(select, textarea) {
+#search, .dashboard-search, #decision-review :is(select, textarea) {
   padding: 8px 12px; border: 1px solid var(--field); border-radius: 8px;
   color: var(--text); background: var(--control); font: 400 .875rem/1.25rem var(--font);
 }
@@ -267,12 +266,7 @@ canvas { width: 100%; height: 100%; display: block; }
 #decision-card { width: min(720px, calc(100% - 24px)); max-height: 90dvh; padding: 24px; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 16px; }
 #decision-card[open] { animation: decision-in .32s var(--curve) both; }
 @keyframes decision-in { from { opacity: 0; transform: translateY(8px); } }
-#decision-card::backdrop, #admin-dialog::backdrop { background: rgb(0 0 0 / .72); }
-#admin-dialog { width: min(420px, calc(100% - 24px)); padding: 16px; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 16px; }
-#admin-form { display: grid; gap: 8px; margin-top: 16px; }
-#admin-key { width: 100%; min-width: 0; font-size: 1rem; }
-#admin-message { color: var(--error); }
-#remote-admin { padding: 4px 8px; }
+#decision-card::backdrop { background: rgb(0 0 0 / .72); }
 #decision-card section, #decision-review { border-top: 1px solid var(--border); padding-top: 16px; margin-top: 16px; }
 .evidence-facts { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 4px 12px; margin: 12px 0; }
 .evidence-facts dd { overflow-wrap: anywhere; }
@@ -310,7 +304,6 @@ canvas { width: 100%; height: 100%; display: block; }
   .intro h1 { font: 650 clamp(1.8rem, 7vw, 2.5rem)/1.12 var(--font); }
   .intro p { font-size: .875rem; }
   .dashboard-meta { gap: 6px 12px; }
-  #remote-admin { margin-inline-start: 0; }
   .overview-grid, .player-stats { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .project-overview { margin-bottom: 12px; }
   .project-overview, .settings, .traffic, .archive { padding: 14px; }
