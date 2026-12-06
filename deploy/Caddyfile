@@ -9,7 +9,7 @@ https://{$DASHBOARD_DOMAIN} {
 		@write not method GET HEAD
 		respond @write 405
 
-		@dashboard path / /players /decisions /rules /telegram /ready /dashboard-assets/* /api/dashboard /api/dashboard/events /api/dashboard/decisions/* /api/dashboard/admin
+		@dashboard path / /players /decisions /rules /telegram /ready /dashboard-assets/* /api/dashboard /api/dashboard/events /api/dashboard/decisions/*
 		reverse_proxy @dashboard public-api:8000
 		respond 404
 	}

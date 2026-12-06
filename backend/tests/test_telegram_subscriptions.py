@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import httpx2
@@ -10,39 +11,66 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.config import TelegramSettings
 from app.models import TelegramSubscription
-from app.services.moderation.subscriptions import fill_missing_subscriber_names, unsubscribe
+from app.services.moderation.subscriptions import refresh_subscriber_profiles, unsubscribe
 from app.workers.notify_telegram import listen
 
 
 @pytest.mark.skipif(not os.getenv("MODERATION_TEST_DB_URL"), reason="Требуется тестовая PostgreSQL")
-async def test_fills_names_for_existing_subscriptions():
+async def test_refresh_fills_missing_names_and_updates_existing_profiles():
     chat_id = uuid4().int % (2**40) + 1
+    now = datetime.now(UTC)
     engine = create_async_engine(os.environ["MODERATION_TEST_DB_URL"])
     sessions = async_sessionmaker(engine)
+    profiles = {
+        chat_id: {"type": "private", "first_name": "Иван", "username": "ivan_rust"},
+        chat_id + 1: {"type": "supergroup", "title": "Переименованная группа"},
+    }
+    calls = []
 
     def telegram(request: httpx2.Request) -> httpx2.Response:
         assert request.url.path.endswith("/getChat")
-        assert json.loads(request.content) == {"chat_id": chat_id}
+        requested_id = json.loads(request.content)["chat_id"]
+        calls.append(requested_id)
+        if requested_id not in profiles:
+            return httpx2.Response(403, json={"ok": False})
         return httpx2.Response(
-            200,
-            json={"ok": True, "result": {"id": chat_id, "type": "private", "first_name": "Иван"}},
+            200, json={"ok": True, "result": {"id": requested_id, **profiles[requested_id]}},
         )
 
     try:
         async with sessions.begin() as db:
-            subscriber = TelegramSubscription(chat_id=chat_id)
-            db.add(subscriber)
+            first = TelegramSubscription(chat_id=chat_id)
+            db.add_all((
+                first,
+                TelegramSubscription(
+                    chat_id=chat_id + 1, display_name="Старое имя", username="old_handle",
+                ),
+                TelegramSubscription(
+                    chat_id=chat_id + 2, display_name="Скрытый чат", username="last_known",
+                    profile_checked_at=now - timedelta(days=2),
+                ),
+            ))
             await db.flush()
-            subscription = subscriber.dashboard_id, subscriber.subscribed_at
+            subscription = first.dashboard_id, first.subscribed_at
         async with httpx2.AsyncClient(transport=httpx2.MockTransport(telegram)) as http:
-            await fill_missing_subscriber_names(sessions, http, SecretStr("test"))
+            await refresh_subscriber_profiles(sessions, http, SecretStr("test"))
+            await refresh_subscriber_profiles(sessions, http, SecretStr("test"))
+        assert sorted(calls) == [chat_id, chat_id + 1, chat_id + 2]
         async with sessions() as db:
-            current = await db.get(TelegramSubscription, chat_id)
-            assert current.display_name == "Иван"
-            assert (current.dashboard_id, current.subscribed_at) == subscription
+            first = await db.get(TelegramSubscription, chat_id)
+            renamed = await db.get(TelegramSubscription, chat_id + 1)
+            inaccessible = await db.get(TelegramSubscription, chat_id + 2)
+            assert (first.display_name, first.username) == ("Иван", "ivan_rust")
+            assert (first.dashboard_id, first.subscribed_at) == subscription
+            assert (renamed.display_name, renamed.username) == ("Переименованная группа", None)
+            assert (inaccessible.display_name, inaccessible.username) == (
+                "Скрытый чат", "last_known",
+            )
+            assert all(row.profile_checked_at >= now for row in (first, renamed, inaccessible))
     finally:
         async with sessions.begin() as db:
-            await unsubscribe(db, chat_id)
+            for key in range(chat_id, chat_id + 3):
+                await unsubscribe(db, key)
         await engine.dispose()
 
 
@@ -70,7 +98,8 @@ async def test_bot_registers_chat_from_telegram_and_stops_on_command():
             update_id, text = update
             name = "Игрок" if update_id == 50 else "Новое имя"
             message = {
-                "chat": {"id": chat_id, "type": "private", "first_name": name},
+                "chat": {"id": chat_id, "type": "private", "first_name": name,
+                         "username": "player_rust"},
                 "from": {"id": chat_id, "is_bot": False},
                 "text": text,
             }
@@ -85,6 +114,8 @@ async def test_bot_registers_chat_from_telegram_and_stops_on_command():
             if subscription is not None:
                 subscription_keys.append((subscription.dashboard_id, subscription.subscribed_at))
                 assert subscription.display_name == ("Игрок" if len(replies) == 1 else "Новое имя")
+                assert subscription.username == "player_rust"
+                assert subscription.profile_checked_at
         return httpx2.Response(200, json={"ok": True, "result": {"message_id": len(replies)}})
 
     try:

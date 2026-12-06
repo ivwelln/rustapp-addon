@@ -19,7 +19,7 @@ from app.core.config import DatabaseSettings, TelegramSettings
 from app.core.logging import configure_console_logging
 from app.db.session import open_database_sessions
 from app.services.moderation.notifications import send_next_notification
-from app.services.moderation.subscriptions import sync_subscriber_names
+from app.services.moderation.subscriptions import sync_subscriber_profiles
 from app.services.moderation.telegram_menu import Reply, route_update
 
 logger = logging.getLogger(__name__)
@@ -108,7 +108,7 @@ async def run() -> None:
         tasks.create_task(register_commands(send_http, token))
         tasks.create_task(listen(sessions, poll_http, token, settings))
         tasks.create_task(dispatch(sessions, send_http, token))
-        tasks.create_task(sync_subscriber_names(sessions, send_http, token))
+        tasks.create_task(sync_subscriber_profiles(sessions, send_http, token))
 
 
 if __name__ == "__main__":
