@@ -60,7 +60,8 @@ async def test_bot_registers_chat_from_telegram_and_stops_on_command():
         if method == "getMe":
             return httpx2.Response(200, json={"ok": True, "result": {"username": "RustBot"}})
         if method == "getUpdates":
-            assert payload["limit"] == 1 and payload["allowed_updates"] == ["message"]
+            assert payload["limit"] == 1
+            assert payload["allowed_updates"] == ["message", "callback_query"]
             assert payload.get("offset") == (50 + len(replies) if replies else None)
             update = next(commands, None)
             if update is None:
