@@ -38,10 +38,10 @@ from app.services.moderation.collect import (
 )
 from app.services.moderation.eligibility import (
     KILL_PATTERNS,
+    ban_kd_blocker,
     cached_project_ms,
     hours_proof_is_current,
     verify_ban_hours,
-    verify_ban_kd,
     verify_solo_player,
 )
 from app.services.moderation.evaluate import PRIORITY, current_match, describe
@@ -268,6 +268,12 @@ def covers_requested_ban(ban: dict, expected_ip: str) -> bool:
         return False
 
 
+def cancel_ban(row: Decision, outcome: str, **details: object) -> None:
+    row.eligibility = {"checked_at": now_ms(), "outcome": outcome, **details}
+    row.state = "cancelled"
+    logger.info("Бан не отправлен | решение=%s исход=%s", row.id, outcome)
+
+
 async def deliver(
     sessions: async_sessionmaker[AsyncSession],
     client: RustAppClient,
@@ -306,35 +312,36 @@ async def deliver(
             return
         sid = row.steam_id
         key = row.id
-        if row.verdict in ("false_positive", "inconclusive") or await whitelisted(
-            db, project, sid, lock=True
-        ):
-            row.state = "cancelled"
+        if row.verdict in ("false_positive", "inconclusive"):
+            cancel_ban(row, "review_rejected")
+            return
+        if await whitelisted(db, project, sid, lock=True):
+            cancel_ban(row, "whitelisted")
             return
         current = await db.get(PlayerPresence, (project, sid))
         if current is None or current.status != "online" or current.session_key != row.connected_at:
-            row.state = "cancelled"
+            cancel_ban(row, "session_changed")
             return
         now = now_ms()
         if await cached_project_ms(db, project, sid, now) >= WHITELIST_PLAYTIME_MS:
             await whitelist_for_playtime(db, project, sid)
-            row.state = "cancelled"
+            cancel_ban(row, "protected")
             return
         profile_observed_at = time_ns()
         profile, details = await fetch_profile(client, project, sid)
         hours_observed_at = now_ms()
-        if (
-            await cache_profile(db, project, sid, details)
-            or profile.last_no_license is not True
-            or profile.server_id != row.server_id
-        ):
-            row.state = "cancelled"
+        licensed = await cache_profile(db, project, sid, details)
+        if licensed or profile.last_no_license is not True:
+            cancel_ban(row, "client_unconfirmed")
+            return
+        if profile.server_id != row.server_id:
+            cancel_ban(row, "server_changed")
             return
         if profile.status == "afk":
             await save_presence(db, project, {sid: "afk"}, profile_observed_at)
             return
         if profile.status != "online":
-            row.state = "cancelled"
+            cancel_ban(row, "session_changed")
             return
         live = live_playtime(details, hours_observed_at)
         if live is not None and not live.matches(current):
@@ -347,39 +354,54 @@ async def deliver(
         }
         if "P01" not in allowed:
             allowed.pop("P02", None)
-        for code in PRIORITY:
-            if code not in allowed or code == "P01":
-                continue
-            if code == "P11" and (
-                live is None
-                or live.started_at != allowed[code]["evidence"].get("session_started_at")
-                or now_ms() - live.started_at >= settings.patterns.P11.session_minutes * MINUTE
-            ):
-                continue
-            if code == "P13" and (
-                not profile.private_without_date
-                or not matches_network(profile.network, settings.patterns.P13)
-            ):
-                continue
-            reference_ban_id = None
-            if code in {"P02", "P04"}:
-                reference_ban_id = await valid_reference(
-                    db, client, project, code, allowed[code]["evidence"]
-                )
-                if reference_ban_id is None:
+        blockers = []
+        codes = iter(PRIORITY)
+
+        async def next_candidate() -> tuple[str, int | None] | None:
+            for code in codes:
+                if code not in allowed or code == "P01":
                     continue
-            pattern = code
-            break
-        else:
+                if code == "P11":
+                    if live is None:
+                        blockers.append("session_unavailable")
+                        continue
+                    if live.started_at != allowed[code]["evidence"].get("session_started_at"):
+                        blockers.append("session_changed")
+                        continue
+                    if now_ms() - live.started_at >= settings.patterns.P11.session_minutes * MINUTE:
+                        blockers.append("report_session_expired")
+                        continue
+                if code == "P13" and (
+                    not profile.private_without_date
+                    or not matches_network(profile.network, settings.patterns.P13)
+                ):
+                    blockers.append("profile_changed")
+                    continue
+                reference_ban_id = None
+                if code in {"P02", "P04"}:
+                    reference_ban_id = await valid_reference(
+                        db, client, project, code, allowed[code]["evidence"]
+                    )
+                    if reference_ban_id is None:
+                        blockers.append("reference_ban_unavailable")
+                        continue
+                return code, reference_ban_id
+            return None
+
+        candidate = await next_candidate()
+        if candidate is None:
             stale = any(
                 not current_match(code, match, settings.patterns)
                 for code, match in row.matches.items()
             )
-            row.state = "recorded" if stale else "cancelled"
+            if stale:
+                row.state = "recorded"
+            else:
+                cancel_ban(row, blockers[0] if blockers else "no_ban_rule")
             return
+        pattern, reference_ban_id = candidate
         row.primary_pattern = pattern
         row.reference_ban_id = reference_ban_id
-        marker = f"{MARKER}{key}:{pattern}"
         reason = describe(pattern, allowed[pattern], reference_ban_id=reference_ban_id)
         try:
             target_ip = str(ip_address(profile.ip))
@@ -413,12 +435,30 @@ async def deliver(
                 return
         if settings.protect_teamed_players and not verify_solo_player(row, details["player"]):
             return
-        if (
-            settings.require_positive_kd
-            and pattern in KILL_PATTERNS
-            and not await verify_ban_kd(client, row, pattern, allowed[pattern])
-        ):
-            return
+        if settings.require_positive_kd:
+            first_blocker = None
+            while pattern in KILL_PATTERNS:
+                blocker = await ban_kd_blocker(client, row, pattern, allowed[pattern])
+                if blocker is None:
+                    break
+                if first_blocker is None:
+                    first_blocker = blocker
+                alternative = await next_candidate()
+                if alternative is None:
+                    cancel_ban(row, **first_blocker)
+                    return
+                pattern, reference_ban_id = alternative
+            if pattern != row.primary_pattern:
+                logger.info(
+                    "Модерация: выбрано другое основание после проверки K/D | "
+                    "решение=%s было=%s выбрано=%s",
+                    key,
+                    row.primary_pattern,
+                    pattern,
+                )
+                row.primary_pattern = pattern
+                row.reference_ban_id = reference_ban_id
+                reason = describe(pattern, allowed[pattern], reference_ban_id=reference_ban_id)
         # Ban history pagination can outlive a session. Refresh the client identity again
         # if the earlier profile is no longer recent, before claiming the decision.
         if time_ns() - profile_observed_at > 10_000_000_000:
@@ -431,7 +471,7 @@ async def deliver(
                 or profile.status != "online"
                 or profile.ip != target_ip
             ):
-                row.state = "cancelled"
+                cancel_ban(row, "profile_changed")
                 return
             if settings.protect_teamed_players and not verify_solo_player(row, details["player"]):
                 return
@@ -446,6 +486,7 @@ async def deliver(
         if not await verify_ban_hours(db, client, row, live):
             return
         row.ban_ip = target_ip
+        marker = f"{MARKER}{key}:{pattern}"
         body = {
             "steam_id": sid,
             "ban_ip_active": True,
@@ -471,11 +512,11 @@ async def deliver(
                 claimed.state = "pending"
                 return
             if trusted or claimed.verdict in ("false_positive", "inconclusive"):
-                claimed.state = "cancelled"
+                cancel_ban(claimed, "whitelisted" if trusted else "review_rejected")
                 return
             presence = await db.get(PlayerPresence, (project, sid))
             if presence is None or presence.session_key != claimed.connected_at:
-                claimed.state = "cancelled"
+                cancel_ban(claimed, "session_changed")
                 return
             if (
                 presence.status != "online"

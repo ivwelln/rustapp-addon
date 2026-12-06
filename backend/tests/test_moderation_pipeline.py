@@ -122,6 +122,7 @@ async def test_unknown_afk_player_gets_only_targeted_profile_and_bounded_retry()
         "confirmed",
         "confirmed_after_exit",
         "confirmed_without_telegram",
+        "empty_combat_steam_id",
         "wrong_ip",
         "missing_ip",
         "already_banned",
@@ -146,8 +147,13 @@ async def test_unknown_afk_player_gets_only_targeted_profile_and_bounded_retry()
         "kd_tied",
         "p09_kd_losing",
         "incomplete_combat",
+        "combat_outside_window",
+        "combat_missing_evidence",
         "late_cheat_report",
         "late_p11_report",
+        "p11_kd_tied",
+        "p04_no_kd",
+        "p04_after_combat_kd_blocker",
         "p13_whitelisted_victim",
     ],
 )
@@ -206,8 +212,14 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
             ip_details={"provider": "PJSC Rostelecom", "country_code": "RU", "city": "Tambov"},
         )
         feed = feed[:1]
-    if outcome == "late_p11_report":
+    p11 = outcome in {"late_p11_report", "p11_kd_tied"}
+    p04 = outcome in {"p04_no_kd", "p04_after_combat_kd_blocker"}
+    if p11:
         feed = feed[:2]
+    if p04:
+        profile.update(
+            steam={"profile_private": True}, steam_data={"visible": False, "signed_at": None}
+        )
     if outcome == "late_cheat_report":
         for event_number in (4, 5):
             feed.append(
@@ -245,6 +257,16 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
             ban_ip="192.0.2.1",
         )
     ]
+
+    reference_ban = dict(
+        id=787,
+        created_at=start - 1000,
+        project_id=project,
+        steam_id=str(int(sid) + 10),
+        computed_is_active=True,
+        reason="Чит",
+        server_ids=[163],
+    )
 
     def handle(req):
         path = req.url.path
@@ -307,17 +329,26 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
                 buckets.pop(min(buckets))
             if before_delivery and outcome == "stats_error":
                 return httpx2.Response(503)
-            data = {"kills": {"steam_id": sid}, "playTime": {"total": hours, "stats": buckets}}
+            owner = "" if outcome == "empty_combat_steam_id" else sid
+            data = {"kills": {"steam_id": owner}, "playTime": {"total": hours, "stats": buckets}}
+        elif path == "/ban/browse" and req.url.params.get("ban_ids[]") == "787":
+            data = {"page": 0, "results": [reference_ban]}
         elif path.endswith("/kill-feed") and before_delivery:
+            assert outcome != "p04_no_kd"
             page = int(req.url.params["page"])
             lower, upper = (int(req.url.params[key]) for key in ("time_from", "time_to"))
-            assert lower <= upper == max(kill["created_at"] for kill in feed)
+            if p11:
+                assert (lower, upper) == (start, now - 500)
+            else:
+                assert lower <= upper == max(kill["created_at"] for kill in feed)
             events = sorted(
                 (kill for kill in feed if lower <= kill["created_at"] <= upper),
                 key=lambda kill: kill["created_at"],
                 reverse=True,
             )
-            if outcome in {"kd_tied", "p09_kd_losing"}:
+            if outcome in {
+                "kd_tied", "p09_kd_losing", "p11_kd_tied", "p04_after_combat_kd_blocker"
+            }:
                 deaths = len(events) + (outcome == "p09_kd_losing")
                 events.extend(
                     {
@@ -328,7 +359,21 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
                     }
                     for event_id in range(deaths)
                 )
-            limit = 3 if outcome == "p09_kd_losing" else 25
+            if outcome == "combat_outside_window":
+                events.extend(
+                    {
+                        **feed[0],
+                        "id": 100 + i,
+                        "created_at": at,
+                        "initiator": feed[0]["target"],
+                        "target": feed[0]["initiator"],
+                    }
+                    for i, at in enumerate((lower - 1, upper + 1, upper + 2, upper + 3))
+                )
+            if outcome == "combat_missing_evidence":
+                events.pop()
+            events.sort(key=lambda kill: kill["created_at"], reverse=True)
+            limit = 3 if outcome in {"p09_kd_losing", "combat_outside_window"} else 25
             data = {
                 "page": page,
                 "limit": limit,
@@ -353,6 +398,9 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
     enabled_patterns = {
         "late_cheat_report": {"P06", "P07"},
         "late_p11_report": {"P11"},
+        "p11_kd_tied": {"P11"},
+        "p04_no_kd": {"P04"},
+        "p04_after_combat_kd_blocker": {"P04", "P05"},
         "p13_whitelisted_victim": {"P13"},
         "p09_kd_losing": {"P09"},
     }.get(outcome)
@@ -384,6 +432,19 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
                     server_info={sid: (163, True)},
                 )
                 await enqueue(db, project, [sid, sid], seed=False)
+                if p04:
+                    db.add(
+                        ReferenceBan(
+                            project_id=project,
+                            ban_id=reference_ban["id"],
+                            steam_id=reference_ban["steam_id"],
+                            at=reference_ban["created_at"],
+                            server_id=163,
+                            pirated=True,
+                            eligible=True,
+                            payload=reference_ban,
+                        )
+                    )
                 if outcome == "p13_whitelisted_victim":
                     victim = feed[0]["target"]["steam_id"]
                     db.add(Player(project_id=project, steam_id=victim, is_whitelisted=True))
@@ -406,11 +467,27 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
                     assert decision.state == "pending"
                     assert decision.matches["P13"]["evidence"]["variant"] == "whitelisted_victim"
                 return
-            if outcome in {"late_cheat_report", "late_p11_report"}:
+            if p04:
+                async with sessions() as db:
+                    decision = await db.scalar(
+                        select(Decision).where(Decision.project_id == project)
+                    )
+                    assert set(decision.matches) == enabled_patterns
+                before_delivery = True
+                requests.clear()
+                with pytest.raises(RustAppTimeoutError):
+                    await deliver(sessions, client, project, settings)
+                assert len(submitted) == 1
+                assert ":P04 |" in submitted[0]["comment"]
+                assert (f"/players/{sid}/kill-feed" in requests) == (
+                    outcome == "p04_after_combat_kd_blocker"
+                )
+                return
+            if outcome == "late_cheat_report" or p11:
                 async with sessions.begin() as db:
                     decision_query = select(Decision).where(Decision.project_id == project)
                     assert await db.scalar(decision_query) is None
-                    count = 2 if outcome == "late_p11_report" else 1
+                    count = 2 if p11 else 1
                     for report_id, kill in enumerate(feed[:count], 1):
                         report = {
                             "id": report_id,
@@ -431,13 +508,24 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
                         == 1
                     )
                     assert requests.count(f"/players/{sid}/reports") == 1
-                if outcome == "late_p11_report":
+                if p11:
                     before_delivery = True
                     requests.clear()
-                    with pytest.raises(RustAppTimeoutError):
+                    if outcome == "p11_kd_tied":
                         await deliver(sessions, client, project, settings)
-                    assert len(submitted) == 1
-                    assert f"/players/{sid}/kill-feed" not in requests
+                        async with sessions() as db:
+                            decision = await db.scalar(decision_query)
+                            assert decision.state == "cancelled"
+                            assert decision.eligibility["outcome"] == "non_positive_kd"
+                            assert decision.eligibility["combat_kills"] == 2
+                            assert decision.eligibility["combat_deaths"] == 2
+                        assert not submitted
+                    else:
+                        with pytest.raises(RustAppTimeoutError):
+                            await deliver(sessions, client, project, settings)
+                        assert len(submitted) == 1
+                        assert ":P11 |" in submitted[0]["comment"]
+                    assert f"/players/{sid}/kill-feed" in requests
                 return
             if outcome in {"protected_on_join", "live_only"}:
                 async with sessions() as db:
@@ -499,6 +587,7 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
                 "kd_tied": "non_positive_kd",
                 "p09_kd_losing": "non_positive_kd",
                 "incomplete_combat": "combat_unavailable",
+                "combat_missing_evidence": "combat_unavailable",
             }.get(outcome)
             if expected_guard is not None:
                 requests.clear()
@@ -569,6 +658,12 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
                 async with sessions() as db:
                     row = await db.scalar(select(Decision).where(Decision.project_id == project))
                     assert row.state == "cancelled"
+                    assert row.eligibility["outcome"] == {
+                        "new_session": "session_changed",
+                        "other_server": "server_changed",
+                        "became_licensed": "client_unconfirmed",
+                        "unknown_license": "client_unconfirmed",
+                    }[outcome]
                 assert not submitted
                 return
             if outcome in {"missing_ip", "already_banned", "observe"}:

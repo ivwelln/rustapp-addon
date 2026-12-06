@@ -1,5 +1,3 @@
-from itertools import count
-
 from app.clients.rustapp.client import RustAppClient
 from app.clients.rustapp.exceptions import RustAppResponseError
 from app.clients.rustapp.moderation import is_player, read, results
@@ -8,12 +6,24 @@ from app.models import CollectionJob
 PAGE_LIMIT = 25
 
 
+MAX_BAN_FEED_PAGES = 12
+
+
 async def pvp_counts(
-    client: RustAppClient, project: int, server: int, sid: str, start: int, end: int
+    client: RustAppClient,
+    project: int,
+    server: int,
+    sid: str,
+    start: int,
+    end: int,
+    *,
+    expected_kills: set[int],
 ) -> tuple[int, int]:
     kills = deaths = 0
-    seen = set()
-    for page in count():
+    seen: set[int] = set()
+    observed_kills: set[int] = set()
+    previous_at = None
+    for page in range(MAX_BAN_FEED_PAGES):
         payload = await read(
             client,
             f"/players/{sid}/kill-feed",
@@ -40,13 +50,15 @@ async def pvp_counts(
                 type(event) is not int
                 or event in seen
                 or type(at) is not int
-                or not start <= at <= end
+                or (previous_at is not None and at > previous_at)
                 or row.get("project_id") != project
                 or type(row.get("server_id")) is not int
             ):
-                raise RustAppResponseError("Не подтверждено боевое окно")
+                raise RustAppResponseError("Не подтверждён порядок или источник боевой ленты")
             seen.add(event)
-            if row["server_id"] != server:
+            previous_at = at
+            # Some RustApp pages include events outside the requested bounds.
+            if not start <= at <= end or row["server_id"] != server:
                 continue
             initiator, target = row.get("initiator"), row.get("target")
             if any(
@@ -56,15 +68,19 @@ async def pvp_counts(
             attacker = (initiator or {}).get("steam_id")
             victim = (target or {}).get("steam_id")
             if is_player(attacker) and is_player(victim) and attacker != victim:
-                kills += attacker == sid
+                if attacker == sid:
+                    kills += 1
+                    observed_kills.add(event)
                 deaths += victim == sid
-        if total is not None:
-            if len(seen) == total:
-                return kills, deaths
-            if len(rows) < limit:
-                raise RustAppResponseError("В боевой ленте пропущены события")
-        elif len(rows) < limit:
+        if total is not None and len(rows) < limit and len(seen) != total:
+            raise RustAppResponseError("В боевой ленте пропущены события")
+        if len(rows) < limit or total == len(seen) or (
+            previous_at is not None and previous_at < start
+        ):
+            if not expected_kills or not expected_kills <= observed_kills:
+                raise RustAppResponseError("Боевая лента не содержит убийств из доказательств")
             return kills, deaths
+    raise RustAppResponseError("Не подтверждено полное покрытие боевого окна")
 
 
 def update_coverage(

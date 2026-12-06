@@ -113,7 +113,7 @@ def combined_playtime(now: int):
 
 def daily_playtime(payload: dict, sid: str) -> dict[int, int]:
     combat = payload.get("kills")
-    if not isinstance(combat, dict) or combat.get("steam_id") not in (None, sid):
+    if not isinstance(combat, dict) or combat.get("steam_id") not in (None, "", sid):
         raise RustAppResponseError("Некорректная принадлежность статистики игроку")
     play = payload.get("playTime")
     buckets = play.get("stats") if isinstance(play, dict) else None
@@ -132,6 +132,13 @@ def daily_playtime(payload: dict, sid: str) -> dict[int, int]:
         ):
             raise RustAppResponseError("Некорректный день статистики RustApp")
         days[day] = int(round(Decimal(str(hours)) * HOUR))
+    # RustApp uses an empty combat owner for some complete zero-hour responses.
+    if combat.get("steam_id") == "" and (
+        type(play.get("total")) not in (int, float)
+        or play["total"] != 0
+        or any(item["hours_played"] != 0 for item in buckets.values())
+    ):
+        raise RustAppResponseError("Пустой SteamID в ненулевой статистике RustApp")
     return days
 
 

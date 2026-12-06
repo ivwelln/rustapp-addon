@@ -148,6 +148,27 @@ def test_annual_window_validates_every_date_and_the_returned_total():
         annual_ms(data, SID, start, end)
 
 
+
+@pytest.mark.parametrize("owner", [SID, "", "76561198012345678", None])
+def test_annual_window_accepts_empty_combat_identity_only_for_a_complete_zero(owner):
+    end = 1000 * DAY + 1200
+    start = end - 365 * DAY + 1
+    data = stats(start, end)
+    data["kills"]["steam_id"] = owner
+    if owner in (SID, ""):
+        assert annual_ms(data, SID, start, end) == 0
+    else:
+        with pytest.raises(RustAppResponseError):
+            annual_ms(data, SID, start, end)
+    if owner == "":
+        data["playTime"]["stats"][max(data["playTime"]["stats"])]["hours_played"] = 0.0000001
+        with pytest.raises(RustAppResponseError):
+            annual_ms(data, SID, start, end)
+        del data["playTime"]["stats"][max(data["playTime"]["stats"])]
+        with pytest.raises(RustAppResponseError, match="не покрывают"):
+            annual_ms(data, SID, start, end)
+
+
 def test_cutoff_excludes_later_undated_fields_and_truncated_early_minutes():
     at = 100 * DAY
     case = ResearchCase(project_id=1, server_id=SERVER, steam_id=SID, cutoff_at=at)

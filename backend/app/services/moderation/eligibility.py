@@ -16,7 +16,7 @@ from app.services.research.playtime import DAY, HOUR, cache_days, daily_playtime
 
 logger = logging.getLogger(__name__)
 
-KILL_PATTERNS = {"P03", "P05", "P06", "P07", "P09", "P10", "P12", "P13"}
+KILL_PATTERNS = {"P03", "P05", "P06", "P07", "P09", "P10", "P11", "P12", "P13"}
 
 
 def verify_solo_player(decision: Decision, profile: dict) -> bool:
@@ -37,9 +37,9 @@ def verify_solo_player(decision: Decision, profile: dict) -> bool:
     return False
 
 
-async def verify_ban_kd(
+async def ban_kd_blocker(
     client: RustAppClient, decision: Decision, pattern: str, match: dict
-) -> bool:
+) -> dict | None:
     evidence = match["evidence"]
     settings = match["settings"]
     minutes = (
@@ -55,15 +55,27 @@ async def verify_ban_kd(
         evidence.get("joined_at", 0),
         evidence.get("first_seen", 0),
         evidence.get("window_start", 0),
+        evidence.get("session_started_at", 0) if pattern == "P11" else 0,
     )
     check = {"combat_from": start, "combat_to": end}
     try:
         if start > end:
             raise RustAppResponseError("Некорректное боевое окно")
         kills, deaths = await pvp_counts(
-            client, decision.project_id, decision.server_id, decision.steam_id, start, end
+            client,
+            decision.project_id,
+            decision.server_id,
+            decision.steam_id,
+            start,
+            end,
+            expected_kills={
+                kill["id"] for kill in evidence["kills"] if start <= kill["created_at"] <= end
+            },
         )
-    except (RustAppResponseError, ValueError):
+    except RustAppResponseError as exc:
+        check["diagnostic"] = str(exc)
+        outcome = "combat_unavailable"
+    except ValueError:
         outcome = "combat_unavailable"
     except RustAppHTTPError as exc:
         if exc.status_code not in (400, 404, 422):
@@ -72,18 +84,10 @@ async def verify_ban_kd(
         outcome = "combat_unavailable"
     else:
         if kills > deaths:
-            return True
+            return None
         check.update(combat_kills=kills, combat_deaths=deaths)
         outcome = "non_positive_kd"
-    decision.eligibility = {**check, "checked_at": now_ms(), "outcome": outcome}
-    decision.state = "cancelled"
-    logger.info(
-        "Бан отменён после проверки убийств и смертей | решение=%s SteamID=%s исход=%s",
-        decision.id,
-        decision.steam_id,
-        outcome,
-    )
-    return False
+    return {**check, "outcome": outcome}
 
 
 async def cached_project_ms(
@@ -107,14 +111,16 @@ def annual_ms(payload: dict, sid: str, start: int, end: int) -> int:
     days = daily_playtime(payload, sid)
     expected = set(range(start // DAY * DAY, end // DAY * DAY + DAY, DAY))
     total = payload["playTime"].get("total")
+    if payload["kills"].get("steam_id") not in (sid, ""):
+        raise RustAppResponseError("RustApp не подтвердил владельца годовой статистики")
+    if set(days) != expected:
+        raise RustAppResponseError("Дневные строки не покрывают запрошенный период")
     if (
-        payload["kills"].get("steam_id") != sid
-        or set(days) != expected
-        or type(total) not in (float, int)
+        type(total) not in (float, int)
         or not 0 <= total <= 24 * len(expected)
         or abs(total * HOUR - sum(days.values())) > len(expected)
     ):
-        raise RustAppResponseError("Не подтверждена полная годовая статистика игрока")
+        raise RustAppResponseError("Итог часов не совпадает с дневными строками")
     return max(round(total * HOUR), sum(days.values()))
 
 
@@ -157,10 +163,16 @@ async def verify_ban_hours(
             "Бан отменён: годовая статистика недоступна | SteamID=%s HTTP=%s", sid, exc.status_code
         )
         return False
-    except (RustAppResponseError, ValueError):
-        decision.eligibility = {"checked_at": checked_at, "outcome": "incomplete_stats", **params}
+    except (RustAppResponseError, ValueError) as exc:
+        diagnostic = str(exc) if isinstance(exc, RustAppResponseError) else "Некорректный JSON"
+        decision.eligibility = {
+            "checked_at": checked_at,
+            "outcome": "incomplete_stats",
+            "diagnostic": diagnostic,
+            **params,
+        }
         decision.state = "cancelled"
-        logger.warning("Бан отменён: годовые часы не подтверждены | SteamID=%s", sid)
+        logger.warning("Бан отменён: годовые часы не подтверждены | решение=%s", decision.id)
         return False
     await archive(db, project, sid, "research-stats-window", {"params": params, "response": raw})
     await cache_days(db, project, sid, raw, params, now_ms())
