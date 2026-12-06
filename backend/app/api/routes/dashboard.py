@@ -155,7 +155,7 @@ class EnabledSetting(BaseModel):
 class PollIntervalSetting(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    seconds: int = Field(strict=True, ge=1, le=2**31 - 1)
+    seconds: int = Field(strict=True, ge=30, le=180)
 
 
 def verify_same_origin(request: Request) -> None:
@@ -412,13 +412,24 @@ async def query_snapshot(request: Request) -> dict:
                 )
             )
             roster = await online_players(db, project, now_ms)
+            needs_review = (
+                (Decision.action == "ban")
+                & Decision.state.in_(("confirmed", "failed"))
+                & Decision.external_id.is_not(None)
+                & Decision.verdict.is_(None)
+            )
+            unreviewed_bans = await db.scalar(
+                select(func.count())
+                .select_from(Decision)
+                .where(Decision.project_id == project, needs_review)
+            )
             decisions = (
                 await db.scalars(
                     select(Decision)
                     .where(
                         Decision.project_id == project,
                     )
-                    .order_by(Decision.id.desc())
+                    .order_by(needs_review.desc(), Decision.id.desc())
                     .limit(40)
                 )
             ).all()
@@ -451,6 +462,7 @@ async def query_snapshot(request: Request) -> dict:
         "players": roster,
         "decisions": [decision_summary(decision) for decision in decisions],
         "telegram_subscribers": telegram_subscribers,
+        "unreviewed_bans": unreviewed_bans,
     }
 
 

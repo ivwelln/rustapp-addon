@@ -295,7 +295,12 @@ async def test_dashboard_manual_whitelist_and_live_interval(monkeypatch):
             interval_path = f"{snapshot_path}/poll-interval"
             whitelist_path = f"{snapshot_path}/players/{manual}/whitelist"
             assert (await client.get(snapshot_path)).json()["poll_seconds"] == 150
-            assert (await client.put(interval_path, json={"seconds": 0})).status_code == 422
+            for seconds in (29, 181):
+                response = await client.put(interval_path, json={"seconds": seconds})
+                assert response.status_code == 422
+            for seconds in (30, 180):
+                response = await client.put(interval_path, json={"seconds": seconds})
+                assert response.json() == {"seconds": seconds}
             changed = await client.put(interval_path, json={"seconds": 45})
             assert changed.json() == {"seconds": 45}
             assert (await client.get(snapshot_path)).json()["poll_seconds"] == 45
@@ -607,6 +612,21 @@ async def test_decision_card_persists_local_verdict_and_shows_verified_reference
             )
             await db.flush()
             path = f"/api/dashboard/decisions/{decision.id}"
+            db.add_all(
+                [
+                    Decision(
+                        project_id=project,
+                        steam_id=steam_id,
+                        state="recorded",
+                        action="ban",
+                        server_id=163,
+                        connected_at=now + index + 1,
+                        primary_pattern="P05",
+                        matches={},
+                    )
+                    for index in range(40)
+                ]
+            )
         transport = httpx2.ASGITransport(app=app)
         async with httpx2.AsyncClient(base_url="http://127.0.0.1", transport=transport) as client:
             assert (await client.get("/ready")).json() == {"status": "ready"}
@@ -615,6 +635,8 @@ async def test_decision_card_persists_local_verdict_and_shows_verified_reference
             snapshot = await client.get("/api/dashboard")
             assert snapshot.json()["storage"] == {"players": 1, "kills": 1}
             assert snapshot.json()["autoban_enabled"] is True
+            assert snapshot.json()["unreviewed_bans"] == 1
+            assert snapshot.json()["decisions"][0]["ban_id"] == 33
             switch_path = "/api/dashboard/autoban"
             denied_switch = await client.put(
                 switch_path, json={"enabled": False}, headers={"Origin": "https://other.example"}
@@ -640,6 +662,7 @@ async def test_decision_card_persists_local_verdict_and_shows_verified_reference
             assert saved.json()["verdict_at"] >= now
             assert (await client.get(path)).json() == saved.json()
             assert saved.json()["state"] == "confirmed" and saved.json()["ban_id"] == 33
+            assert (await client.get("/api/dashboard")).json()["unreviewed_bans"] == 0
             app.state.dashboard_project = project + 1
             assert (await client.get(path)).status_code == 404
     finally:

@@ -70,8 +70,8 @@
         <div class="table-scroll" id="activity-table" tabindex="0" role="region" aria-label="Таблица мониторинга">
           <table class="roster" role="table">
             <thead role="rowgroup"><tr role="row">
-              <th scope="col">Имя</th><th scope="col">SteamID</th><th scope="col">Белый список</th>
-              <th scope="col">Провайдер</th><th scope="col">Страна</th><th scope="col">Часы за год</th><th scope="col">K/D</th>
+              <th scope="col">Имя</th><th scope="col">K/D</th><th scope="col">Часы за год</th>
+              <th scope="col">SteamID</th><th scope="col">Белый список</th><th scope="col">Провайдер</th><th scope="col">Страна</th>
             </tr></thead>
             <tbody id="rows" role="rowgroup"></tbody>
           </table>
@@ -96,11 +96,16 @@
             <h2>Очередь проверок</h2><strong id="queue">…</strong>
             <p id="ready">Готовы к проверке: …</p>
             <form id="poll-form">
-              <label for="poll-seconds">Интервал проверок, с</label>
+              <div class="interval-label">
+                <label for="poll-seconds">Интервал</label>
+                <output id="poll-value" for="poll-seconds">—</output>
+              </div>
               <div class="interval-controls">
-                <input id="poll-seconds" type="number" inputmode="numeric" min="1" max="2147483647" step="1" required disabled>
+                <input id="poll-seconds" type="range" min="30" max="180" step="1" value="150" disabled>
+                <div class="interval-bounds" aria-hidden="true"><span>30 с</span><span>180 с</span></div>
                 <button id="poll-save" type="submit" class="refresh button-sm" disabled>Сохранить</button>
               </div>
+              <p id="poll-current" hidden></p>
               <p id="poll-message" role="status" hidden></p>
             </form>
           </article>
@@ -136,7 +141,10 @@
       </aside>
     </div>
     <section class="panel activity dashboard-section" id="decisions" aria-labelledby="decisions-title">
-      <div class="panel-head"><h2 id="decisions-title">Решения модерации</h2></div>
+      <div class="panel-head">
+        <h2 id="decisions-title">Решения модерации</h2>
+        <span id="decision-count" class="decision-count caption-2" hidden></span>
+      </div>
       <div class="table-tools">
         <input class="dashboard-search" id="decision-search" type="search" placeholder="SteamID" aria-label="Поиск решений по SteamID" autocapitalize="off" spellcheck="false">
       </div>
