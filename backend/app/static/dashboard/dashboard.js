@@ -1,6 +1,11 @@
 "use strict";
 
 const get = (id) => document.getElementById(id);
+const navigation = document.querySelector(".page-nav");
+const navLinks = Array.from(navigation.querySelectorAll("a[data-nav]"));
+const pagePaths = new Map(navLinks.map((link) => [link.pathname, link.dataset.nav]));
+const dashboardPages = document.querySelectorAll("[data-page]");
+let currentPage = document.body.dataset.currentPage;
 const number = new Intl.NumberFormat("ru-RU");
 const hourNumber = new Intl.NumberFormat("ru-RU", {maximumFractionDigits: 2});
 const clock = new Intl.DateTimeFormat("ru-RU", {hour: "2-digit", minute: "2-digit", second: "2-digit"});
@@ -606,13 +611,13 @@ function renderAdminAccess() {
 function setDashboardAdmin(key = null, subscribers = null) {
   adminKey = key;
   adminSubscribers = subscribers;
-  if (!key) pollDirty = false;
+  if (!key) {
+    pollDirty = false;
+    get("telegram-list").replaceChildren();
+    lastSubscribersKey = null;
+  }
   renderAdminAccess();
-  renderRoster();
-  renderSubscribers();
-  renderAutoban();
-  renderPollInterval();
-  renderWhitelistActions();
+  renderCurrentPage();
 }
 
 function fetchAdminInfo(key) {
@@ -667,7 +672,7 @@ get("admin-form").addEventListener("submit", async (event) => {
 let adminRefreshPending = false;
 async function refreshAdminSubscribers() {
   const key = adminKey;
-  if (!key || adminRefreshPending) return;
+  if (currentPage !== "telegram" || !key || adminRefreshPending) return;
   adminRefreshPending = true;
   try {
     const response = await fetchAdminInfo(key);
@@ -675,7 +680,7 @@ async function refreshAdminSubscribers() {
       const data = await response.json();
       if (adminKey === key) {
         adminSubscribers = data.telegram_subscribers;
-        renderSubscribers();
+        if (currentPage === "telegram") renderSubscribers();
       }
     } else if (adminKey === key && [401, 404].includes(response.status)) {
       setDashboardAdmin();
@@ -807,11 +812,11 @@ function formatQuota(used, limit) {
 }
 
 function renderProject(data) {
-  const {profile, court, tariff: subscription} = data.project_details ?? {};
+  const {court, tariff: subscription} = data.project_details ?? {};
   const {tariff, tariff_project_usage: usage} = subscription ?? {};
-  get("project-meta").textContent = profile?.name ?? `Проект №${data.project}`;
   const hasDetails = Boolean(court || tariff);
-  get("project-facts").hidden = !hasDetails;
+  get("project-facts").hidden = !hasDetails && data.moderation_server_id == null;
+  projectFact("server", data.moderation_server_id == null ? null : `№${data.moderation_server_id}`);
   const tier = tariff?.tier;
   const plan = tier ? tier[0].toLocaleUpperCase("ru") + tier.slice(1) : null;
   projectFact("plan", subscription?.is_trial ? `${plan} · пробный` : plan);
@@ -830,36 +835,61 @@ function renderProject(data) {
   }
 }
 
-function showSnapshot(data) {
-  if (snapshot && data.updated_at < snapshot.updated_at) return;
-  snapshot = data;
-  if (!data.remote_editing && adminKey) setDashboardAdmin();
-  renderAdminAccess();
-  snapshotReceivedAt = performance.now();
-  const afk = data.players.filter((player) => player.status === "afk").length;
-  const trusted = data.players.filter((player) => player.trusted).length;
-  get("online-total").textContent = number.format(data.players.length);
-  get("online-detail").textContent = `Онлайн: ${data.players.length - afk}, AFK: ${afk}`;
-  get("queue").textContent = number.format(data.queue);
-  get("ready").textContent = `Готовы к проверке: ${number.format(data.ready)}`;
-  get("trusted").textContent = number.format(data.trusted);
-  get("trusted-detail").textContent = `${trusted} сейчас на серверах`;
-  get("requests").textContent = number.format(data.requests_hour);
-  get("stored-players").textContent = data.storage ? number.format(data.storage.players) : "—";
-  get("stored-kills").textContent = data.storage ? number.format(data.storage.kills) : "—";
-  renderProject(data);
-  const count = data.unreviewed_bans;
+function renderOverview() {
+  if (snapshot) {
+    get("queue").textContent = number.format(snapshot.queue);
+    get("ready").textContent = `Готовы к проверке: ${number.format(snapshot.ready)}`;
+    get("requests").textContent = number.format(snapshot.requests_hour);
+    renderProject(snapshot);
+    renderChart();
+  }
+  renderPollInterval();
+  renderAutoban();
+}
+
+function renderPlayerPage() {
+  if (snapshot) {
+    const players = snapshot.players;
+    const afk = players.filter((player) => player.status === "afk").length;
+    const trusted = players.filter((player) => player.trusted).length;
+    get("online-total").textContent = number.format(players.length);
+    get("online-detail").textContent = `Онлайн: ${players.length - afk}, AFK: ${afk}`;
+    get("trusted").textContent = number.format(snapshot.trusted);
+    get("trusted-detail").textContent = `${trusted} сейчас на серверах`;
+    get("stored-players").textContent = snapshot.storage ? number.format(snapshot.storage.players) : "—";
+    get("stored-kills").textContent = snapshot.storage ? number.format(snapshot.storage.kills) : "—";
+    get("updated").textContent = `Обновлено в ${clock.format(new Date(snapshot.updated_at))}`;
+  }
+  renderRoster();
+  renderWhitelistActions();
+}
+
+function renderDecisionPage() {
+  const count = snapshot?.unreviewed_bans ?? 0;
   const counter = get("decision-count");
   counter.hidden = count === 0;
   counter.textContent = `Без вердикта: ${number.format(count)}`;
-  get("updated").textContent = `Обновлено в ${clock.format(new Date(data.updated_at))}`;
-  renderChart();
-  renderRoster();
   renderDecisions();
-  renderSubscribers();
-  renderWhitelistActions();
-  renderPollInterval();
-  renderAutoban();
+}
+
+function renderCurrentPage() {
+  if (currentPage === "overview") renderOverview();
+  if (currentPage === "players") renderPlayerPage();
+  if (currentPage === "decisions") renderDecisionPage();
+  if (currentPage === "telegram") renderSubscribers();
+}
+
+function showSnapshot(data) {
+  if (snapshot && data.updated_at < snapshot.updated_at) return;
+  snapshot = data;
+  snapshotReceivedAt = performance.now();
+  get("project-meta").textContent = data.project_details?.profile?.name ?? `Проект №${data.project}`;
+  if (!data.remote_editing && adminKey) {
+    setDashboardAdmin();
+  } else {
+    renderAdminAccess();
+    renderCurrentPage();
+  }
 }
 
 function setConnection(state, label, message = "") {
@@ -868,20 +898,56 @@ function setConnection(state, label, message = "") {
   get("connection").hidden = !label;
   get("error").hidden = !message;
   get("error").textContent = message;
-  renderAutoban();
-  renderPollInterval();
-  renderWhitelistActions();
-  if (!snapshot) {
-    renderRoster();
-    renderDecisions();
-    renderSubscribers();
-  }
+  if (state === "error") renderCurrentPage();
 }
+
+function activatePage(page, {focus = false, scrollToTop = false} = {}) {
+  if (page !== currentPage && get("decision-card").open) get("decision-card").close();
+  currentPage = page;
+  document.body.dataset.currentPage = page;
+  for (const section of dashboardPages) section.hidden = section.dataset.page !== page;
+  for (const link of navLinks) {
+    if (link.dataset.nav === page) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  const heading = get(`${page}-title`);
+  document.title = `${heading.textContent} · RustApp`;
+  renderCurrentPage();
+  if (page === "telegram") refreshAdminSubscribers();
+  if (focus) heading.focus({preventScroll: true});
+  if (scrollToTop) window.scrollTo({top: 0, behavior: "instant"});
+}
+
+const legacyLinks = new Map([
+  ["#workspace", "/players"], ["#summary", "/"], ["#decisions", "/decisions"],
+  ["#rules", "/rules"], ["#subscriptions", "/telegram"],
+]);
+
+function pageFromLocation() {
+  const legacy = location.pathname === "/" && legacyLinks.get(location.hash);
+  if (legacy) history.replaceState(null, "", legacy);
+  return pagePaths.get(location.pathname) ?? "overview";
+}
+
+for (const link of [...navLinks, document.querySelector("[data-home-link]")]) {
+  link.addEventListener("click", (event) => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey
+        || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (location.pathname !== link.pathname || location.hash) history.pushState(null, "", link.href);
+    activatePage(pagePaths.get(link.pathname), {focus: true, scrollToTop: true});
+  });
+}
+window.addEventListener("popstate", () => {
+  const target = pageFromLocation();
+  if (target !== currentPage) activatePage(target, {focus: true});
+});
 
 const events = new EventSource("/api/dashboard/events");
 events.addEventListener("snapshot", (event) => {
-  showSnapshot(JSON.parse(event.data));
+  const data = JSON.parse(event.data);
   setConnection("ok", "");
+  showSnapshot(data);
 });
 events.addEventListener("unavailable", (event) => {
   setConnection("error", "Нет свежих данных", JSON.parse(event.data));
@@ -893,7 +959,8 @@ events.onerror = () => {
 get("search").addEventListener("input", renderRoster);
 get("decision-search").addEventListener("input", renderDecisions);
 get("telegram-search").addEventListener("input", renderSubscribers);
-window.setInterval(updateCheckTimers, 1000);
+window.setInterval(() => { if (currentPage === "players") updateCheckTimers(); }, 1000);
 window.setInterval(refreshAdminSubscribers, 15000);
-window.addEventListener("resize", renderChart);
-renderRoster();
+window.addEventListener("resize", () => { if (currentPage === "overview") renderChart(); });
+setConnection("wait", "Подключение");
+activatePage(pageFromLocation());

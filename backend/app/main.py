@@ -13,6 +13,7 @@ from app.services.dashboard.updates import DashboardUpdates
 
 class DashboardSettings(DatabaseSettings):
     rustapp_project_id: int = Field(default=9867, gt=0)
+    moderation_server_id: int = Field(default=163, gt=0)
     dashboard_public: bool = False
     dashboard_admin_key_sha256: str = Field(default="", pattern=r"^(?:[a-f0-9]{64})?$")
 
@@ -28,6 +29,7 @@ async def lifespan(app: FastAPI):
         yield
     else:
         app.state.dashboard_project = settings.rustapp_project_id
+        app.state.dashboard_server = settings.moderation_server_id
         app.state.dashboard_public = settings.dashboard_public
         app.state.dashboard_admin_key_sha256 = settings.dashboard_admin_key_sha256
         async with open_database_sessions(settings) as sessions:

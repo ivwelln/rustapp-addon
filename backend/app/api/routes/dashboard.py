@@ -7,11 +7,12 @@ from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from hmac import compare_digest
 from pathlib import Path
+from string import Template
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
@@ -117,9 +118,29 @@ async def dashboard_ready(request: Request) -> dict[str, str]:
     return {"status": "ready"}
 
 
+PAGE_TITLES = {
+    "overview": "Обзор проекта",
+    "players": "Игроки",
+    "decisions": "Решения модерации",
+    "rules": "Правила модерации",
+    "telegram": "Подписчики Telegram",
+}
+
+
 @router.get("/", include_in_schema=False)
-async def page() -> FileResponse:
-    return FileResponse(ASSETS / "index.html", headers=HEADERS)
+@router.get("/players", include_in_schema=False)
+@router.get("/decisions", include_in_schema=False)
+@router.get("/rules", include_in_schema=False)
+@router.get("/telegram", include_in_schema=False)
+def page(request: Request) -> HTMLResponse:
+    current = request.scope["route"].path.lstrip("/") or "overview"
+    attributes = {}
+    for name in PAGE_TITLES:
+        attributes[f"{name}_current"] = 'aria-current="page"' if name == current else ""
+        attributes[f"{name}_hidden"] = "" if name == current else "hidden"
+    template = Template((ASSETS / "index.html").read_text(encoding="utf-8"))
+    html = template.substitute(page=current, title=PAGE_TITLES[current], **attributes)
+    return HTMLResponse(html, headers=HEADERS)
 
 
 @router.get("/dashboard-assets/{name}", include_in_schema=False)
@@ -454,6 +475,7 @@ async def query_snapshot(request: Request) -> dict:
         "read_only": public,
         "remote_editing": public and bool(dashboard_admin_hash(request)),
         "project": project,
+        "moderation_server_id": getattr(request.app.state, "dashboard_server", None),
         "project_details": project_details,
         "updated_at": now.isoformat(),
         "queue": counts[0],
