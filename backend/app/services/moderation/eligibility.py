@@ -118,14 +118,16 @@ def annual_ms(payload: dict, sid: str, start: int, end: int) -> int:
     days = daily_playtime(payload, sid)
     expected = set(range(start // DAY * DAY, end // DAY * DAY + DAY, DAY))
     total = payload["playTime"].get("total")
+    if payload["kills"].get("steam_id") not in (sid, ""):
+        raise RustAppResponseError("RustApp не подтвердил владельца годовой статистики")
+    if set(days) != expected:
+        raise RustAppResponseError("Дневные строки не покрывают запрошенный период")
     if (
-        payload["kills"].get("steam_id") != sid
-        or set(days) != expected
-        or type(total) not in (float, int)
+        type(total) not in (float, int)
         or not 0 <= total <= 24 * len(expected)
         or abs(total * HOUR - sum(days.values())) > len(expected)
     ):
-        raise RustAppResponseError("Не подтверждена полная годовая статистика игрока")
+        raise RustAppResponseError("Итог часов не совпадает с дневными строками")
     return max(round(total * HOUR), sum(days.values()))
 
 
@@ -168,10 +170,16 @@ async def verify_ban_hours(
             "Бан отменён: годовая статистика недоступна | SteamID=%s HTTP=%s", sid, exc.status_code
         )
         return False
-    except (RustAppResponseError, ValueError):
-        decision.eligibility = {"checked_at": checked_at, "outcome": "incomplete_stats", **params}
+    except (RustAppResponseError, ValueError) as exc:
+        diagnostic = str(exc) if isinstance(exc, RustAppResponseError) else "Некорректный JSON"
+        decision.eligibility = {
+            "checked_at": checked_at,
+            "outcome": "incomplete_stats",
+            "diagnostic": diagnostic,
+            **params,
+        }
         decision.state = "cancelled"
-        logger.warning("Бан отменён: годовые часы не подтверждены | SteamID=%s", sid)
+        logger.warning("Бан отменён: годовые часы не подтверждены | решение=%s", decision.id)
         return False
     await archive(db, project, sid, "research-stats-window", {"params": params, "response": raw})
     await cache_days(db, project, sid, raw, params, now_ms())

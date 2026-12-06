@@ -122,6 +122,7 @@ async def test_unknown_afk_player_gets_only_targeted_profile_and_bounded_retry()
         "confirmed",
         "confirmed_after_exit",
         "confirmed_without_telegram",
+        "empty_combat_steam_id",
         "wrong_ip",
         "missing_ip",
         "already_banned",
@@ -309,7 +310,8 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
                 buckets.pop(min(buckets))
             if before_delivery and outcome == "stats_error":
                 return httpx2.Response(503)
-            data = {"kills": {"steam_id": sid}, "playTime": {"total": hours, "stats": buckets}}
+            owner = "" if outcome == "empty_combat_steam_id" else sid
+            data = {"kills": {"steam_id": owner}, "playTime": {"total": hours, "stats": buckets}}
         elif path.endswith("/kill-feed") and before_delivery:
             page = int(req.url.params["page"])
             lower, upper = (int(req.url.params[key]) for key in ("time_from", "time_to"))
