@@ -16,7 +16,7 @@ from app.services.research.playtime import DAY, HOUR, cache_days, daily_playtime
 
 logger = logging.getLogger(__name__)
 
-KILL_PATTERNS = {"P03", "P05", "P06", "P07", "P09", "P10", "P12", "P13"}
+KILL_PATTERNS = {"P03", "P05", "P06", "P07", "P09", "P10", "P11", "P12", "P13"}
 
 
 def verify_solo_player(decision: Decision, profile: dict) -> bool:
@@ -37,9 +37,9 @@ def verify_solo_player(decision: Decision, profile: dict) -> bool:
     return False
 
 
-async def verify_ban_kd(
+async def ban_kd_blocker(
     client: RustAppClient, decision: Decision, pattern: str, match: dict
-) -> bool:
+) -> dict | None:
     evidence = match["evidence"]
     settings = match["settings"]
     minutes = (
@@ -55,6 +55,7 @@ async def verify_ban_kd(
         evidence.get("joined_at", 0),
         evidence.get("first_seen", 0),
         evidence.get("window_start", 0),
+        evidence.get("session_started_at", 0) if pattern == "P11" else 0,
     )
     check = {"combat_from": start, "combat_to": end}
     try:
@@ -83,18 +84,10 @@ async def verify_ban_kd(
         outcome = "combat_unavailable"
     else:
         if kills > deaths:
-            return True
+            return None
         check.update(combat_kills=kills, combat_deaths=deaths)
         outcome = "non_positive_kd"
-    decision.eligibility = {**check, "checked_at": now_ms(), "outcome": outcome}
-    decision.state = "cancelled"
-    logger.info(
-        "Бан отменён после проверки убийств и смертей | решение=%s SteamID=%s исход=%s",
-        decision.id,
-        decision.steam_id,
-        outcome,
-    )
-    return False
+    return {**check, "outcome": outcome}
 
 
 async def cached_project_ms(

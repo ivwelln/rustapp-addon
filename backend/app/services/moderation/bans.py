@@ -38,10 +38,10 @@ from app.services.moderation.collect import (
 )
 from app.services.moderation.eligibility import (
     KILL_PATTERNS,
+    ban_kd_blocker,
     cached_project_ms,
     hours_proof_is_current,
     verify_ban_hours,
-    verify_ban_kd,
     verify_solo_player,
 )
 from app.services.moderation.evaluate import PRIORITY, current_match, describe
@@ -268,8 +268,8 @@ def covers_requested_ban(ban: dict, expected_ip: str) -> bool:
         return False
 
 
-def cancel_ban(row: Decision, outcome: str) -> None:
-    row.eligibility = {"checked_at": now_ms(), "outcome": outcome}
+def cancel_ban(row: Decision, outcome: str, **details: object) -> None:
+    row.eligibility = {"checked_at": now_ms(), "outcome": outcome, **details}
     row.state = "cancelled"
     logger.info("Бан не отправлен | решение=%s исход=%s", row.id, outcome)
 
@@ -355,36 +355,41 @@ async def deliver(
         if "P01" not in allowed:
             allowed.pop("P02", None)
         blockers = []
-        for code in PRIORITY:
-            if code not in allowed or code == "P01":
-                continue
-            if code == "P11":
-                if live is None:
-                    blockers.append("session_unavailable")
+        codes = iter(PRIORITY)
+
+        async def next_candidate() -> tuple[str, int | None] | None:
+            for code in codes:
+                if code not in allowed or code == "P01":
                     continue
-                if live.started_at != allowed[code]["evidence"].get("session_started_at"):
-                    blockers.append("session_changed")
+                if code == "P11":
+                    if live is None:
+                        blockers.append("session_unavailable")
+                        continue
+                    if live.started_at != allowed[code]["evidence"].get("session_started_at"):
+                        blockers.append("session_changed")
+                        continue
+                    if now_ms() - live.started_at >= settings.patterns.P11.session_minutes * MINUTE:
+                        blockers.append("report_session_expired")
+                        continue
+                if code == "P13" and (
+                    not profile.private_without_date
+                    or not matches_network(profile.network, settings.patterns.P13)
+                ):
+                    blockers.append("profile_changed")
                     continue
-                if now_ms() - live.started_at >= settings.patterns.P11.session_minutes * MINUTE:
-                    blockers.append("report_session_expired")
-                    continue
-            if code == "P13" and (
-                not profile.private_without_date
-                or not matches_network(profile.network, settings.patterns.P13)
-            ):
-                blockers.append("profile_changed")
-                continue
-            reference_ban_id = None
-            if code in {"P02", "P04"}:
-                reference_ban_id = await valid_reference(
-                    db, client, project, code, allowed[code]["evidence"]
-                )
-                if reference_ban_id is None:
-                    blockers.append("reference_ban_unavailable")
-                    continue
-            pattern = code
-            break
-        else:
+                reference_ban_id = None
+                if code in {"P02", "P04"}:
+                    reference_ban_id = await valid_reference(
+                        db, client, project, code, allowed[code]["evidence"]
+                    )
+                    if reference_ban_id is None:
+                        blockers.append("reference_ban_unavailable")
+                        continue
+                return code, reference_ban_id
+            return None
+
+        candidate = await next_candidate()
+        if candidate is None:
             stale = any(
                 not current_match(code, match, settings.patterns)
                 for code, match in row.matches.items()
@@ -394,9 +399,9 @@ async def deliver(
             else:
                 cancel_ban(row, blockers[0] if blockers else "no_ban_rule")
             return
+        pattern, reference_ban_id = candidate
         row.primary_pattern = pattern
         row.reference_ban_id = reference_ban_id
-        marker = f"{MARKER}{key}:{pattern}"
         reason = describe(pattern, allowed[pattern], reference_ban_id=reference_ban_id)
         try:
             target_ip = str(ip_address(profile.ip))
@@ -430,12 +435,30 @@ async def deliver(
                 return
         if settings.protect_teamed_players and not verify_solo_player(row, details["player"]):
             return
-        if (
-            settings.require_positive_kd
-            and pattern in KILL_PATTERNS
-            and not await verify_ban_kd(client, row, pattern, allowed[pattern])
-        ):
-            return
+        if settings.require_positive_kd:
+            first_blocker = None
+            while pattern in KILL_PATTERNS:
+                blocker = await ban_kd_blocker(client, row, pattern, allowed[pattern])
+                if blocker is None:
+                    break
+                if first_blocker is None:
+                    first_blocker = blocker
+                alternative = await next_candidate()
+                if alternative is None:
+                    cancel_ban(row, **first_blocker)
+                    return
+                pattern, reference_ban_id = alternative
+            if pattern != row.primary_pattern:
+                logger.info(
+                    "Модерация: выбрано другое основание после проверки K/D | "
+                    "решение=%s было=%s выбрано=%s",
+                    key,
+                    row.primary_pattern,
+                    pattern,
+                )
+                row.primary_pattern = pattern
+                row.reference_ban_id = reference_ban_id
+                reason = describe(pattern, allowed[pattern], reference_ban_id=reference_ban_id)
         # Ban history pagination can outlive a session. Refresh the client identity again
         # if the earlier profile is no longer recent, before claiming the decision.
         if time_ns() - profile_observed_at > 10_000_000_000:
@@ -463,6 +486,7 @@ async def deliver(
         if not await verify_ban_hours(db, client, row, live):
             return
         row.ban_ip = target_ip
+        marker = f"{MARKER}{key}:{pattern}"
         body = {
             "steam_id": sid,
             "ban_ip_active": True,
