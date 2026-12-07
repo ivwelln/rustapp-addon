@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.config import TelegramSettings
 from app.crud.moderation_control import autoban_enabled, player_poll_seconds
+from app.crud.projects import save_daily_player_count
 from app.models import Decision, RustAppRequest
 from app.services.moderation import telegram_menu
 from app.services.moderation.facts import Patterns
@@ -43,7 +44,7 @@ def callback(action, user=USER, *, chat_type="private", chat_id=None):
 
 async def test_menu_rejects_group_and_mismatched_callback_chats():
     settings = TelegramSettings(_secrets_dir=None)
-    for action in ("autoban:off", "interval:30", "stats", "decision:bans:1"):
+    for action in ("autoban:off", "interval:30", "stats", "growth:7", "decision:bans:1"):
         for unauthorized in (
             callback(action, USER, chat_type="supergroup", chat_id=-10),
             callback(action, USER, chat_id=ANOTHER_USER),
@@ -155,6 +156,7 @@ async def test_menu_handles_commands_and_callbacks_against_postgresql(monkeypatc
 
         assert len(replies) == 13 and len(answers) == 12
         assert "autoban:off" in callbacks(replies[0])
+        assert "growth:7" in callbacks(replies[0])
         assert "autoban:on" in callbacks(replies[1])
         assert "autoban:on" in callbacks(replies[2])
         assert "autoban:off" in callbacks(replies[3])
@@ -179,5 +181,48 @@ async def test_menu_handles_commands_and_callbacks_against_postgresql(monkeypatc
             assert await autoban_enabled(db, project + 1)
             assert await player_poll_seconds(db, project) == 60
             assert await player_poll_seconds(db, project + 1) == 150
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.skipif(not os.getenv("MODERATION_TEST_DB_URL"), reason="Требуется тестовая PostgreSQL")
+async def test_growth_menu_uses_shared_daily_counts_and_marks_missing_days(monkeypatch):
+    project = uuid4().int % (2**29) + 1
+    engine = create_async_engine(os.environ["MODERATION_TEST_DB_URL"])
+    sessions = async_sessionmaker(engine)
+    settings = TelegramSettings(rustapp_project_id=project, _secrets_dir=None)
+    now = datetime(2035, 3, 15, 12, tzinfo=UTC)
+
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            assert tz is UTC
+            return now
+
+    monkeypatch.setattr(telegram_menu, "datetime", FixedClock)
+    try:
+        async with sessions.begin() as db:
+            for day, size in ((1, 1020), (2, 1000), (4, 990), (5, 990), (8, 977), (9, 970)):
+                sample = now - timedelta(days=day) + timedelta(hours=8)
+                await save_daily_player_count(db, project, sample, size)
+            await save_daily_player_count(db, project + 1, now - timedelta(hours=16), 9000)
+        async with sessions() as db:
+            weekly = await route_update(db, callback("growth:7"), "rustbot", settings)
+            monthly = await route_update(db, callback("growth:30"), "rustbot", settings)
+            other = TelegramSettings(rustapp_project_id=project + 1, _secrets_dir=None)
+            incomplete = await route_update(db, callback("growth:7"), "rustbot", other)
+        assert "08.03–14.03 · МСК" in weekly.view.text
+        assert "Новых по доступным дням: 20" in weekly.view.text
+        assert "Дней с данными: 2 из 7" in weekly.view.text
+        assert "В базе на 14.03: 1 020" in weekly.view.text
+        assert "14.03 — +20" in weekly.view.text
+        assert "13.03 — нет данных" in weekly.view.text
+        assert "11.03 — 0" in weekly.view.text
+        assert weekly.view.keyboard[0][0]["text"] == "✓ 7 дней"
+        assert "Новых по доступным дням: 27" in monthly.view.text
+        assert "Дней с данными: 3 из 30" in monthly.view.text
+        assert monthly.view.keyboard[0][1]["text"] == "✓ 30 дней"
+        assert "Для расчёта нужны два соседних дневных снимка" in incomplete.view.text
+        assert "В базе на 14.03: 9 000" in incomplete.view.text
     finally:
         await engine.dispose()

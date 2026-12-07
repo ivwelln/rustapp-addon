@@ -3,7 +3,7 @@
 import logging
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from urllib.parse import urlencode
 
 from sqlalchemy import func, select
@@ -17,6 +17,7 @@ from app.crud.moderation_control import (
     set_autoban,
     set_player_poll_seconds,
 )
+from app.crud.projects import project_player_growth
 from app.models import Decision, RustAppRequest
 from app.services.dashboard.decisions import decision_details
 from app.services.moderation.subscriptions import handle_subscription
@@ -97,7 +98,8 @@ async def home(db: AsyncSession, project: int) -> View:
         [
             [button("Выключить автобаны", "autoban:off") if enabled
              else button("Включить автобаны", "autoban:on")],
-            [button("Интервал проверок", "interval"), button("Запросы RustApp", "stats")],
+            [button("Интервал проверок", "interval")],
+            [button("Новые игроки", "growth:7"), button("Запросы RustApp", "stats")],
             [button("Последние решения", "decisions"), button("Выданные баны", "bans")],
         ],
     )
@@ -135,6 +137,49 @@ async def request_stats(db: AsyncSession) -> View:
         f"Обновлено: {now:%H:%M:%S} UTC",
         [[button("Обновить", "stats"), button("‹ Меню", "menu")]],
     )
+
+
+def format_day(day: str) -> str:
+    return date.fromisoformat(day).strftime("%d.%m")
+
+
+def format_count(count: int) -> str:
+    return f"{count:,}".replace(",", " ")
+
+
+async def player_growth_stats(db: AsyncSession, project: int, days: int) -> View:
+    history = await project_player_growth(db, project, datetime.now(UTC))
+    period = history[-days:]
+    known = [item["delta"] for item in period if item["delta"] is not None]
+    last = next((item for item in reversed(history) if item["players"] is not None), None)
+    lines = [
+        f"Новые игроки · проект №{project}",
+        f"{format_day(period[0]['day'])}–{format_day(period[-1]['day'])} · МСК",
+        "",
+    ]
+    if known:
+        label = "Всего новых игроков" if len(known) == len(period) else "Новых по доступным дням"
+        lines.extend((f"{label}: {format_count(sum(known))}",
+                      f"Дней с данными: {len(known)} из {len(period)}"))
+    else:
+        lines.append("Для расчёта нужны два соседних дневных снимка.")
+    if last:
+        lines.append(f"В базе на {format_day(last['day'])}: {format_count(last['players'])}")
+    if known:
+        lines.append("\nПо дням:")
+        for item in reversed(period):
+            delta = item["delta"]
+            if delta is None:
+                value = "нет данных"
+            else:
+                value = f"+{format_count(delta)}" if delta else "0"
+            lines.append(f"{format_day(item['day'])} — {value}")
+    lines.append("\nСнимок — один раз в день, в 23:00 МСК.")
+    return View("\n".join(lines), [
+        [button("✓ 7 дней" if days == 7 else "7 дней", "growth:7"),
+         button("✓ 30 дней" if days == 30 else "30 дней", "growth:30")],
+        [button("Обновить", f"growth:{days}"), button("‹ Меню", "menu")],
+    ])
 
 
 async def recent_decisions(db: AsyncSession, project: int, kind: str) -> View:
@@ -230,6 +275,8 @@ async def action_view(db: AsyncSession, project: int, action: str) -> View | Non
         return await intervals(db, project, saved=True)
     if action == "stats":
         return await request_stats(db)
+    if action in {"growth:7", "growth:30"}:
+        return await player_growth_stats(db, project, 7 if action == "growth:7" else 30)
     if action in {"decisions", "bans"}:
         return await recent_decisions(db, project, action)
     match = re.fullmatch(r"decision:(decisions|bans):([1-9][0-9]{0,18})", action)
