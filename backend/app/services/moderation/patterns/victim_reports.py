@@ -1,4 +1,10 @@
-from app.services.moderation.facts import MINUTE, Facts, VictimReports, recent_kills, recent_reports
+from app.services.moderation.facts import (
+    MINUTE,
+    Facts,
+    VictimReports,
+    recent_ranged_kills,
+    recent_reports,
+)
 
 
 def evaluate(facts: Facts, rule: VictimReports) -> dict | None:
@@ -6,7 +12,7 @@ def evaluate(facts: Facts, rule: VictimReports) -> dict | None:
     if started is None or not 0 <= facts.at - started < rule.session_minutes * MINUTE:
         return None
     window_start = max(started, facts.at - rule.minutes * MINUTE)
-    kills = recent_kills(facts, rule.minutes)
+    kills = recent_ranged_kills(facts, rule.minutes)
     pairs = {}
     for report in recent_reports(facts, window_start):
         if not report.author or report.author in pairs:

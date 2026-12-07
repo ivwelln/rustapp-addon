@@ -37,14 +37,19 @@ from app.services.moderation.collect import (
     fetch_profile,
 )
 from app.services.moderation.eligibility import (
-    KILL_PATTERNS,
     ban_kd_blocker,
     cached_project_ms,
     hours_proof_is_current,
     verify_ban_hours,
     verify_solo_player,
 )
-from app.services.moderation.evaluate import PRIORITY, current_match, describe
+from app.services.moderation.evaluate import (
+    KILL_PATTERNS,
+    PRIORITY,
+    current_match,
+    describe,
+    has_ranged_evidence,
+)
 from app.services.moderation.facts import MINUTE
 from app.services.moderation.patterns.private_profile_location import matches_network
 from app.services.moderation.playtime import WHITELIST_PLAYTIME_MS, live_playtime
@@ -78,7 +83,11 @@ async def usable_ban(db: AsyncSession, project: int, ban: dict) -> bool:
         # An edited panel comment must not turn a registration-derived ban into a manual seed.
         decision = await db.scalar(query.where(Decision.external_id == ban["id"]))
     return decision is None or (
-        decision.verdict != "false_positive" and decision.primary_pattern not in {"P01", "P02"}
+        decision.verdict != "false_positive"
+        and decision.primary_pattern not in {"P01", "P02"}
+        and has_ranged_evidence(
+            decision.primary_pattern, decision.matches.get(decision.primary_pattern, {})
+        )
     )
 
 

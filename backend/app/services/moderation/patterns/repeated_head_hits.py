@@ -3,7 +3,7 @@ from app.services.moderation.facts import (
     Facts,
     HeadHits,
     distinct,
-    recent_kills,
+    recent_ranged_kills,
     recent_reports,
 )
 
@@ -17,9 +17,8 @@ def evaluate(facts: Facts, rule: HeadHits) -> dict | None:
         return None
     kills = [
         kill
-        for kill in recent_kills(facts, rule.minutes)
+        for kill in recent_ranged_kills(facts, rule.minutes)
         if kill.created_at >= start
-        and kill.firearm
         and kill.head
         and kill.head_hits_only >= rule.hits
     ]

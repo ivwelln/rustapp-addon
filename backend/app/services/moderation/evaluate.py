@@ -13,15 +13,29 @@ from app.services.moderation.patterns import (
     steam_registration_match,
     victim_reports,
 )
+from app.services.moderation.weapons import is_ranged_weapon
+
+KILL_PATTERNS = frozenset({"P03", "P05", "P06", "P07", "P09", "P10", "P11", "P12", "P13"})
 
 # Priority only resolves ties. Every combat rule and P04 may act on its own.
 PRIORITY = ("P02", "P06", "P05", "P03", "P07", "P04", "P09", "P10", "P11", "P12", "P13", "P01")
+
+
+def has_ranged_evidence(code: str, match: dict) -> bool:
+    if code not in KILL_PATTERNS:
+        return True
+    evidence = match.get("evidence")
+    kills = evidence.get("kills") if isinstance(evidence, dict) else None
+    return isinstance(kills, list) and bool(kills) and all(
+        isinstance(kill, dict) and is_ranged_weapon(kill.get("weapon")) for kill in kills
+    )
 
 
 def current_match(code: str, match: dict, rules: Patterns) -> bool:
     evidence = match["evidence"]
     return (
         match["settings"] == getattr(rules, code).model_dump()
+        and has_ranged_evidence(code, match)
         and (code not in {"P06", "P07"} or bool(evidence.get("reports")))
         and (code != "P07" or "window_start" in evidence)
     )

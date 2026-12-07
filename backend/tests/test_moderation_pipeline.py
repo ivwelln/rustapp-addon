@@ -146,6 +146,7 @@ async def test_unknown_afk_player_gets_only_targeted_profile_and_bounded_retry()
         "unknown_team",
         "kd_tied",
         "p09_kd_losing",
+        "p09_melee_tools",
         "incomplete_combat",
         "combat_outside_window",
         "combat_missing_evidence",
@@ -203,8 +204,11 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
             kill_bone="head",
             weapon="rifle.ak",
         )
-        for event_number in range(1, 5 if outcome == "p09_kd_losing" else 4)
+        for event_number in range(1, 5 if outcome in {"p09_kd_losing", "p09_melee_tools"} else 4)
     ]
+    if outcome == "p09_melee_tools":
+        for i, item in enumerate(feed):
+            item["weapon"] = "stone.pickaxe" if i == 0 else "hatchet"
     if outcome == "p13_whitelisted_victim":
         profile.update(
             steam={"profile_private": True},
@@ -459,6 +463,18 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
                 async with sessions.begin() as db:
                     job = await db.get(CollectionJob, (project, sid), with_for_update=True)
                     await collect(db, client, job, settings)
+            if outcome == "p09_melee_tools":
+                await deliver(sessions, client, project, settings)
+                async with sessions() as db:
+                    assert await db.scalar(
+                        select(Decision.id).where(Decision.project_id == project)
+                    ) is None
+                    assert await db.scalar(
+                        select(func.count()).select_from(CombatKill)
+                        .where(CombatKill.project_id == project)
+                    ) == 4
+                assert not submitted
+                return
             if outcome == "p13_whitelisted_victim":
                 async with sessions() as db:
                     decision = await db.scalar(
@@ -870,7 +886,7 @@ async def test_ban_sync_reads_existing_page_in_batch_and_backfills_cached_date()
 
 
 @pytest.mark.skipif(not os.getenv("MODERATION_TEST_DB_URL"), reason="Требуется тестовая PostgreSQL")
-async def test_registration_ban_cannot_seed_next_registration_after_comment_edit():
+async def test_registration_or_melee_bans_cannot_seed_other_bans():
     from app.services.moderation.bans import usable_ban
 
     project = uuid4().int % (2**30) + 1
@@ -905,6 +921,20 @@ async def test_registration_ban_cannot_seed_next_registration_after_comment_edit
             assert not await usable_ban(
                 db, project, {**ban, "id": 124, "computed_is_active": False}
             )
+            historical_melee = Decision(
+                project_id=project,
+                steam_id=sid,
+                server_id=163,
+                connected_at=2,
+                action="ban",
+                state="confirmed",
+                primary_pattern="P09",
+                matches={"P09": {"evidence": {"kills": [{"weapon": "hatchet"}]}}},
+                external_id=125,
+            )
+            db.add(historical_melee)
+            await db.flush()
+            assert not await usable_ban(db, project, {**ban, "id": 125})
     finally:
         await engine.dispose()
 

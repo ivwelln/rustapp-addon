@@ -3,9 +3,11 @@ from datetime import UTC, datetime
 
 import pytest
 
+from app.clients.rustapp.exceptions import RustAppResponseError
 from app.clients.rustapp.moderation import Profile, parse_cheat_report, parse_kill
 from app.models import CollectionJob
-from app.services.moderation.evaluate import evaluate, outcome
+from app.services.moderation import kill_feed
+from app.services.moderation.evaluate import KILL_PATTERNS, current_match, evaluate, outcome
 from app.services.moderation.facts import MINUTE, Ban, CheatReport, Facts, Kill, Patterns, Session
 from app.services.moderation.kill_feed import PAGE_LIMIT, update_coverage
 from app.services.moderation.patterns.recent_registration_match import deadline
@@ -249,3 +251,58 @@ def test_private_profile_location_has_two_independent_variants():
     assert "P13" not in evaluate(
         replace(ctx, network=("PJSC Rostelecom", "RU", "Tver")), Patterns(), entry=False
     )
+
+
+@pytest.mark.parametrize(
+    "weapon", ["rifle.ak.ice", "pistol.semiauto", "shotgun.pump", "bow.hunting", "crossbow"]
+)
+def test_all_kill_patterns_use_recognized_ranged_weapons(weapon):
+    kills = tuple(
+        kill.model_copy(update={"weapon": weapon, "distinct_head_hits_only": 3})
+        for kill in hits()
+    )
+    reports = tuple(
+        CheatReport(id=kill.id, at=kill.created_at + 1000, author=kill.victim, reason="чит")
+        for kill in kills
+    )
+    facts = replace(
+        example(), kills=kills, reports=reports, session_started_at=START,
+        network=("PJSC Rostelecom", "RU", "Tambov"), whitelisted_online_kills=frozenset({0}),
+    )
+    rules = Patterns()
+    matches = evaluate(facts, rules, entry=False)
+    assert set(matches) == KILL_PATTERNS
+    assert all(current_match(code, match, rules) for code, match in matches.items())
+    for melee in ("hatchet", "stone.pickaxe", "spear.wooden", "rifle.unknown", "pistol.water", ""):
+        melee_kills = tuple(kill.model_copy(update={"weapon": melee}) for kill in kills)
+        assert not evaluate(replace(facts, kills=melee_kills), rules, entry=False)
+        # Even an old record with deliberately matching rule settings needs valid weapons.
+        for code, match in matches.items():
+            invalid = {
+                **match, "evidence": {**match["evidence"], "kills": [melee_kills[0].model_dump()]}
+            }
+            assert not current_match(code, invalid, rules)
+
+
+async def test_ban_kd_excludes_melee_kills_without_removing_pvp_deaths(monkeypatch):
+    victim = "76561198000000001"
+    rows = [
+        {
+            "id": event, "created_at": START, "project_id": 1, "server_id": 163,
+            "weapon": weapon, "initiator": {"steam_id": attacker}, "target": {"steam_id": target},
+        }
+        for event, weapon, attacker, target in (
+            (1, "crossbow", SID, victim),
+            (2, "hatchet", SID, victim),
+            (3, "stone.pickaxe", victim, SID),
+        )
+    ]
+
+    async def read(*args, **kwargs):
+        return {"page": 0, "results": rows}
+
+    monkeypatch.setattr(kill_feed, "read", read)
+    result = await kill_feed.pvp_counts(None, 1, 163, SID, START, START, expected_kills={1})
+    assert result == (1, 1)
+    with pytest.raises(RustAppResponseError, match="не содержит убийств"):
+        await kill_feed.pvp_counts(None, 1, 163, SID, START, START, expected_kills={1, 2})
