@@ -24,7 +24,7 @@ from app.crud.moderation_control import (
     set_autoban,
     set_player_poll_seconds,
 )
-from app.crud.projects import project_snapshots
+from app.crud.projects import project_player_growth, project_snapshots
 from app.models import (
     CollectionJob,
     CombatDeath,
@@ -33,6 +33,7 @@ from app.models import (
     ModerationControl,
     Player,
     PlayerPresence,
+    ProjectPlayerCount,
     ProjectSnapshot,
     RustAppRequest,
     TelegramSubscription,
@@ -88,6 +89,7 @@ async def dashboard_ready(request: Request) -> dict[str, str]:
             await db.execute(select(ModerationControl.poll_seconds).limit(0))
             await db.execute(select(TelegramSubscription.username).limit(0))
             await db.execute(select(ProjectSnapshot.project_id).limit(0))
+            await db.execute(select(ProjectPlayerCount.project_id).limit(0))
     except (OSError, SQLAlchemyError):
         raise HTTPException(
             status_code=503, detail="PostgreSQL или миграции пока недоступны", headers=HEADERS
@@ -125,6 +127,7 @@ async def asset(name: str) -> FileResponse:
     if name not in {
         "dashboard.css",
         "dashboard.js",
+        "charts.js",
         "rustapp-logo.js",
         "logo-shaders.js",
         "rustapp-mark.png",
@@ -421,6 +424,7 @@ async def query_snapshot(request: Request) -> dict:
                 )
             ).all()
             project_details = await project_snapshots(db, project)
+            player_growth = await project_player_growth(db, project, now)
             enabled = await autoban_enabled(db, project)
             poll_seconds = await player_poll_seconds(db, project)
             telegram_subscribers = await dashboard_subscribers(db, public=public)
@@ -434,6 +438,7 @@ async def query_snapshot(request: Request) -> dict:
         "project": project,
         "moderation_server_id": getattr(request.app.state, "dashboard_server", None),
         "project_details": project_details,
+        "player_growth": player_growth,
         "updated_at": now.isoformat(),
         "queue": counts[0],
         "ready": counts[1],

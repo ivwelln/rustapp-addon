@@ -32,8 +32,7 @@
   --error: #f9a49c;
   --priority-row: color-mix(in srgb, var(--surface) 88%, var(--error));
   --priority-hover: color-mix(in srgb, var(--surface) 81%, var(--error));
-  --chart-grid: #313131;
-  --chart-bars: #d6ee91;
+  --chart-negative: #f9a49c;
   --curve: cubic-bezier(.22, 1, .36, 1);
   --font: Manrope, system-ui, sans-serif;
 }
@@ -50,8 +49,8 @@
 .caption-1 { font: 500 .875rem/1.25rem var(--font); }
 .caption-2 { font: 400 .875rem/1.25rem var(--font); }
 .caption-3, th, .metric h2, .report-count { font: 600 .75rem/1rem var(--font); }
-.caption-5, .player-state, .check-age, .steam, .status, .table-footer, .axis, .detail,
-.metric p, .panel-head p, .traffic-total span, .archive-totals dt, #chart-empty {
+.caption-5, .player-state, .check-age, .steam, .status, .table-footer, .detail,
+.metric p, .panel-head p, .archive-totals dt {
   font: 400 .75rem/1rem var(--font);
 }
 
@@ -123,7 +122,7 @@ button, .rustapp-link { transition: transform 300ms var(--curve); }
 .panel { min-width: 0; border-radius: 16px; border: 1px solid var(--border); background: var(--surface); }
 .project-overview { margin-bottom: 16px; padding: 18px; }
 .project-facts dt { color: var(--muted); font: 500 .75rem/1.125rem var(--font); }
-.project-overview h2, .settings > h2, .traffic h2 { font: 650 1.125rem/1.5 var(--font); }
+.project-overview h2, .settings > h2, .chart-heading h2 { font: 650 1.125rem/1.5 var(--font); }
 .settings { padding: 18px; }
 .settings-grid { margin-top: 12px; border: 1px solid var(--border); border-radius: 10px; }
 .settings-grid .metric { background: var(--control); }
@@ -152,8 +151,8 @@ button, .rustapp-link { transition: transform 300ms var(--curve); }
 .interval-controls button { justify-self: start; padding: 4px 7px; font-size: .75rem; }
 .setting-message:not([data-error="true"]) { color: var(--accent); }
 .whitelist-message { padding: 8px 16px; }
-p, .metric p, .detail, .table-footer, .traffic-total span, .axis, .archive-totals dt, .rules-list dd { color: var(--muted); }
-.panel-head, .table-tools, .table-footer, .axis { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+p, .metric p, .detail, .table-footer, .axis, .archive-totals dt, .rules-list dd { color: var(--muted); }
+.panel-head, .table-tools, .table-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .activity .panel-head, .table-tools, .table-footer { padding: 12px 16px; }
 .panel-head p { margin-top: 4px; }
 .table-tools { padding-top: 0; }
@@ -228,15 +227,51 @@ tbody tr:hover td { background: var(--control); }
 .roster-loading span:nth-child(2) { animation-delay: .12s; }
 .roster-loading span:nth-child(3) { animation-delay: .24s; }
 @keyframes loading-pulse { from { opacity: .55; } to { opacity: 1; } }
-.traffic, .archive { padding: 18px; }
-.traffic { display: grid; grid-template-rows: auto 1fr auto; }
-.traffic .plot { min-height: 138px; height: auto; }
-.traffic canvas { position: absolute; inset: 0; }
-.traffic-total { display: flex; align-items: baseline; gap: 8px; margin-top: 8px; }
-.traffic .panel-head { align-items: start; flex-direction: column; gap: 0; }
-.plot { height: 96px; position: relative; margin: 12px 0 4px; }
+.archive { padding: 18px; }
 canvas { width: 100%; height: 100%; display: block; }
-#chart-empty { position: absolute; inset: 0; display: grid; place-items: center; }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+.chart-panel {
+  --chart-accent: #a6dbe9;
+  padding: 18px; background: radial-gradient(ellipse at 90% 2%, color-mix(in srgb, var(--chart-accent) 11%, transparent), transparent 50%), var(--surface);
+}
+.chart-growth { --chart-accent: var(--accent); margin-top: 16px; }
+.chart-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.chart-kicker { color: var(--chart-accent); font: 700 .6875rem/1.1rem var(--font); letter-spacing: .06em; text-transform: uppercase; }
+.chart-summary { display: flex; align-items: baseline; gap: 5px 9px; flex-wrap: wrap; }
+.chart-summary strong { color: var(--chart-accent); font: 700 1.75rem/1.12 var(--font); font-variant-numeric: tabular-nums; }
+.chart-summary span, .chart-note { color: var(--muted); font: 500 .75rem/1.2rem var(--font); }
+.chart-growth-metrics { margin: 13px 0 3px; }
+.chart-mode { display: inline-flex; gap: 3px; padding: 3px; border-radius: 10px; border: 1px solid var(--border); background: var(--control); }
+.chart-mode button { min-height: 36px; padding: 5px 12px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font: 600 .8125rem/1rem var(--font); }
+.chart-mode button:hover { color: var(--text); }
+.chart-mode button[aria-pressed="true"] { color: var(--accent-text); background: var(--chart-accent); }
+.chart-frame { position: relative; height: 172px; margin-top: 12px; border-radius: 9px; }
+.chart-growth .chart-frame { height: 220px; }
+.chart-frame svg { display: block; width: 100%; height: 100%; touch-action: pan-y; }
+.chart-grid line { stroke: var(--border); stroke-dasharray: 3 5; }
+.chart-grid .chart-zero { stroke: var(--field); stroke-dasharray: none; }
+.chart-grid text { fill: var(--muted); font: 500 10px var(--font); font-variant-numeric: tabular-nums; }
+.chart-stop-start { stop-color: var(--chart-accent); stop-opacity: .88; }
+.chart-stop-end { stop-color: var(--chart-accent); stop-opacity: .3; }
+.chart-area { opacity: .22; }
+.chart-line { fill: none; stroke: var(--chart-accent); stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; }
+.chart-point { fill: var(--chart-accent); }
+.chart-selection { pointer-events: none; }
+.chart-crosshair { stroke: var(--chart-accent); stroke-opacity: .7; stroke-dasharray: 4 4; }
+.chart-marker { fill: var(--surface); stroke: var(--chart-accent); stroke-width: 2; }
+.chart-tooltip {
+  position: absolute; z-index: 2; pointer-events: none; display: grid; gap: 2px; max-width: calc(100% - 4px);
+  padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: #101215;
+  box-shadow: 0 5px 16px #0008; animation: chart-tooltip-in .18s var(--curve) both;
+}
+.chart-tooltip strong { color: var(--muted); font: 600 .6875rem/1rem var(--font); }
+.chart-tooltip span { color: var(--chart-accent); font: 700 .875rem/1.125rem var(--font); }
+@keyframes chart-tooltip-in { from { opacity: 0; transform: translateY(4px); } }
+.chart-empty { position: absolute; inset: 0; display: grid; place-items: center; padding: 12px; text-align: center; color: var(--muted); font-size: .875rem; pointer-events: none; }
+.chart-note { margin-top: 8px; }
 .archive-totals { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 8px; }
 .archive-totals dd { color: var(--text); }
 .rules-guide { padding: 16px 20px; }
@@ -306,8 +341,10 @@ canvas { width: 100%; height: 100%; display: block; }
   .dashboard-meta { gap: 6px 12px; }
   .overview-grid, .player-stats { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .project-overview { margin-bottom: 12px; }
-  .project-overview, .settings, .traffic, .archive { padding: 14px; }
+  .project-overview, .settings, .chart-panel, .archive { padding: 14px; }
   .settings-grid { grid-template-columns: minmax(0, 1fr); }
+  .chart-mode button { min-height: 44px; }
+  .chart-growth .chart-frame { height: 200px; }
   .rules-guide { padding: 12px 16px; }
   .activity .panel-head, .table-tools, .table-footer { padding-inline: 12px; }
   .activity .panel-head, .table-tools { align-items: stretch; flex-direction: column; gap: 8px; }
@@ -361,6 +398,6 @@ canvas { width: 100%; height: 100%; display: block; }
 .roster tr[data-priority="true"] :is(.combat-cell, .player-name) { color: var(--error); }
 @media (prefers-reduced-motion: reduce) {
   button, .rustapp-link { transition: none; }
-  .roster-loading span, #decision-card[open] { animation: none; }
+  .roster-loading span, #decision-card[open], .chart-tooltip { animation: none; }
   :is(button, .rustapp-link):active:not(:disabled) { transform: none; }
 }
