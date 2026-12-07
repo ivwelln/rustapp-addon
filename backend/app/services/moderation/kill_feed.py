@@ -2,6 +2,7 @@ from app.clients.rustapp.client import RustAppClient
 from app.clients.rustapp.exceptions import RustAppResponseError
 from app.clients.rustapp.moderation import is_player, read, results
 from app.models import CollectionJob
+from app.services.moderation.weapons import is_ranged_weapon
 
 PAGE_LIMIT = 25
 
@@ -68,9 +69,10 @@ async def pvp_counts(
             attacker = (initiator or {}).get("steam_id")
             victim = (target or {}).get("steam_id")
             if is_player(attacker) and is_player(victim) and attacker != victim:
-                if attacker == sid:
+                if attacker == sid and is_ranged_weapon(row.get("weapon")):
                     kills += 1
                     observed_kills.add(event)
+                # Keeping all PvP deaths makes the pre-ban check no easier to pass.
                 deaths += victim == sid
         if total is not None and len(rows) < limit and len(seen) != total:
             raise RustAppResponseError("В боевой ленте пропущены события")

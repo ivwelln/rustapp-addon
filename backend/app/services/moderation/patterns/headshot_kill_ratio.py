@@ -1,4 +1,4 @@
-from app.services.moderation.facts import MINUTE, Facts, Ratio, recent_kills, recent_reports
+from app.services.moderation.facts import MINUTE, Facts, Ratio, recent_ranged_kills, recent_reports
 
 
 def evaluate(facts: Facts, rule: Ratio) -> dict | None:
@@ -10,9 +10,8 @@ def evaluate(facts: Facts, rule: Ratio) -> dict | None:
         return None
     kills = [
         kill
-        for kill in recent_kills(facts, rule.minutes)
+        for kill in recent_ranged_kills(facts, rule.minutes)
         if kill.created_at >= window_start
-        and kill.firearm
         and kill.distance is not None
         and kill.distance >= rule.meters
     ]

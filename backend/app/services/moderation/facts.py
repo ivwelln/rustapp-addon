@@ -4,6 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.services.moderation.weapons import is_ranged_weapon
+
 MINUTE = 60_000
 
 
@@ -24,6 +26,7 @@ class RecentBan(Rule):
 
 
 class Series(Rule):
+    version: int = Field(default=2, ge=1)
     victims: int = Field(default=3, gt=0)
     minutes: int = Field(default=30, gt=0)
 
@@ -41,12 +44,12 @@ class Distance(Series):
 
 
 class HeadHits(Series):
-    version: int = Field(default=2, ge=1)
+    version: int = Field(default=3, ge=1)
     hits: int = Field(default=2, ge=1)
 
 
 class Ratio(Rule):
-    version: int = Field(default=3, ge=1)
+    version: int = Field(default=4, ge=1)
     minutes: int = Field(default=30, gt=0)
     kills: int = Field(default=5, gt=0)
     meters: float = Field(default=20, ge=0)
@@ -54,7 +57,7 @@ class Ratio(Rule):
 
 
 class FirstHour(Series):
-    version: int = Field(default=2, ge=1)
+    version: int = Field(default=3, ge=1)
     victims: int = Field(default=4, gt=0)
     age_minutes: int = Field(default=60, gt=0)
 
@@ -114,16 +117,8 @@ class Kill(BaseModel):
     distinct_head_hits_only: int = 0
 
     @property
-    def firearm(self) -> bool:
-        return self.weapon.startswith(("rifle.", "smg.", "lmg.")) or self.weapon in {
-            "m16a2",
-            "hmlmg",
-            "t1_smg",
-        }
-
-    @property
-    def firearm_or_pistol(self) -> bool:
-        return self.firearm or self.weapon.startswith("pistol.")
+    def ranged(self) -> bool:
+        return is_ranged_weapon(self.weapon)
 
 
 class Session(BaseModel):
@@ -195,9 +190,11 @@ class Facts:
     whitelisted_online_kills: frozenset[int] = frozenset()
 
 
-def recent_kills(facts: Facts, minutes: int) -> list[Kill]:
+def recent_ranged_kills(facts: Facts, minutes: int) -> list[Kill]:
     return [
-        kill for kill in facts.kills if facts.at - minutes * MINUTE <= kill.created_at <= facts.at
+        kill
+        for kill in facts.kills
+        if kill.ranged and facts.at - minutes * MINUTE <= kill.created_at <= facts.at
     ]
 
 

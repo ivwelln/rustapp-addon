@@ -16,8 +16,6 @@ from app.services.research.playtime import DAY, HOUR, cache_days, daily_playtime
 
 logger = logging.getLogger(__name__)
 
-KILL_PATTERNS = {"P03", "P05", "P06", "P07", "P09", "P10", "P11", "P12", "P13"}
-
 
 def verify_solo_player(decision: Decision, profile: dict) -> bool:
     members = profile.get("team")
