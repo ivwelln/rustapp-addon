@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
@@ -40,15 +40,16 @@ async def project_snapshots(db: AsyncSession, project_id: int) -> dict:
 
 async def save_daily_player_count(
     db: AsyncSession, project_id: int, observed_at: datetime, players: int
-) -> None:
+) -> date | None:
     local_time = observed_at.astimezone(SNAPSHOT_TIMEZONE)
     if local_time.hour < SNAPSHOT_HOUR:
-        return
+        return None
     # The first successful observation in the last hour of the day is final.
     statement = insert(ProjectPlayerCount).values(
         project_id=project_id, day=local_time.date(), observed_at=observed_at, players=players
     )
     await db.execute(statement.on_conflict_do_nothing())
+    return local_time.date()
 
 
 async def project_player_growth(db: AsyncSession, project_id: int, now: datetime) -> list[dict]:
@@ -71,10 +72,11 @@ async def project_player_growth(db: AsyncSession, project_id: int, now: datetime
     for i in range(GROWTH_HISTORY_DAYS):
         day = start + timedelta(days=i)
         record, yesterday = counts.get(day), counts.get(day - one_day)
+        delta = record.players - yesterday.players if record and yesterday else None
         history.append({
             "day": day.isoformat(),
             "players": record.players if record else None,
-            "delta": record.players - yesterday.players if record and yesterday else None,
+            "delta": delta if delta is not None and delta >= 0 else None,
             "observed_at": record.observed_at.isoformat() if record else None,
         })
     return history
