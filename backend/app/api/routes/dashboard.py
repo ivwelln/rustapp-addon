@@ -127,6 +127,7 @@ async def asset(name: str) -> FileResponse:
     if name not in {
         "dashboard.css",
         "dashboard.js",
+        "charts.js",
         "rustapp-logo.js",
         "logo-shaders.js",
         "rustapp-mark.png",

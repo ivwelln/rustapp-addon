@@ -330,6 +330,7 @@ async def test_dashboard_is_local_and_assets_are_served():
             b"\x00\x00\x01\x00"
         )
         assert (await client.get("/dashboard-assets/dashboard.js")).status_code == 200
+        assert (await client.get("/dashboard-assets/charts.js")).status_code == 200
         assert (await client.get("/dashboard-assets/dashboard.css")).status_code == 200
         external = await client.get("/api/dashboard", headers={"Host": "other.example"})
         assert external.status_code == 403

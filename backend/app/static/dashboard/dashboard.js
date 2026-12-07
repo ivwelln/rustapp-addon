@@ -549,36 +549,59 @@ function renderSubscribers() {
     : query ? "Подписки по этому запросу не найдены" : "У бота пока нет подписчиков";
 }
 
-function renderChart() {
-  if (!snapshot) return;
-  const canvas = get("chart");
-  const { width, height } = canvas.getBoundingClientRect();
-  if (!width || !height) return;
-  const ratio = window.devicePixelRatio || 1;
-  canvas.width = Math.round(width * ratio);
-  canvas.height = Math.round(height * ratio);
-  const ctx = canvas.getContext("2d");
-  ctx.scale(ratio, ratio);
+const trafficChart = new DashboardChart(get("traffic-chart"));
+const growthChart = new DashboardChart(get("growth-chart"));
+const growthModeButtons = document.querySelectorAll("[data-growth-mode]");
+const growthDay = new Intl.DateTimeFormat("ru-RU", {day: "numeric", month: "long", timeZone: "UTC"});
+const growthTick = new Intl.DateTimeFormat("ru-RU", {day: "2-digit", month: "2-digit", timeZone: "UTC"});
+const requestTime = new Intl.DateTimeFormat("ru-RU", {hour: "2-digit", minute: "2-digit"});
+const signedNumber = new Intl.NumberFormat("ru-RU", {signDisplay: "exceptZero"});
+let growthMode = "delta";
+
+function renderTraffic() {
   const values = snapshot.request_buckets;
-  get("chart-empty").hidden = Math.max(...values) > 0;
-  const max = Math.max(10, ...values);
-  const colors = getComputedStyle(canvas);
-  ctx.strokeStyle = colors.getPropertyValue("--chart-grid");
-  for (let step = 0; step < 4; step += 1) {
-    const y = 1 + (height - 2) * step / 3;
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(width, y);
-    ctx.stroke();
-  }
-  const slot = width / values.length;
-  ctx.fillStyle = colors.getPropertyValue("--chart-bars");
-  values.forEach((value, index) => {
-    const bar = (height - 4) * value / max;
-    if (bar) ctx.fillRect(index * slot + 1, height - bar - 1, Math.max(1, slot - 2), bar);
+  const minute = Math.floor(Date.parse(snapshot.updated_at) / 60000);
+  trafficChart.set({
+    kind: "bar", mode: "traffic", floor: 4, empty: "Нет данных о запросах",
+    format: (value) => `Запросов: ${number.format(value)}`,
+    points: values.map((value, i) => {
+      const time = new Date((minute - values.length + 1 + i) * 60000);
+      const tick = requestTime.format(time);
+      return {tick, label: `${tick} · за минуту`, value};
+    }),
   });
 }
 
+function renderGrowth() {
+  if (!snapshot) return;
+  const countMode = growthMode === "players";
+  const history = snapshot.player_growth ?? [];
+  const last = history.findLast((record) => Number.isFinite(record[growthMode]));
+  const value = get("growth-value");
+  const format = countMode ? number : signedNumber;
+  value.textContent = last ? format.format(last[growthMode]) : "—";
+  const dayName = (day) => growthDay.format(new Date(`${day}T00:00:00Z`));
+  const summary = countMode ? "Игроков в последнем снимке" : "Новых игроков за день";
+  get("growth-caption").textContent = last ? `${summary} · ${dayName(last.day)}` : summary;
+  growthChart.set({
+    kind: countMode ? "line" : "bar", mode: growthMode,
+    empty: countMode ? "Снимков ещё нет. Первый появится после 23:00 МСК."
+      : "Для расчёта нужны снимки за два соседних дня.",
+    format: (amount) => `${countMode ? "Игроков в базе" : "Новых игроков"}: ${number.format(amount)}`,
+    points: history.map((record) => ({
+      tick: growthTick.format(new Date(`${record.day}T00:00:00Z`)),
+      label: dayName(record.day), value: record[growthMode],
+    })),
+  });
+}
+
+for (const button of growthModeButtons) {
+  button.addEventListener("click", () => {
+    growthMode = button.dataset.growthMode;
+    for (const choice of growthModeButtons) choice.setAttribute("aria-pressed", String(choice === button));
+    renderGrowth();
+  });
+}
 
 function renderAutoban() {
   const enabled = snapshot?.autoban_enabled;
@@ -723,7 +746,7 @@ function renderProject(data) {
   const plan = tier ? tier[0].toLocaleUpperCase("ru") + tier.slice(1) : null;
   projectFact("plan", subscription?.is_trial ? `${plan} · пробный` : plan);
   projectFact("expiry", subscription?.active_until ? projectDateTime.format(subscription.active_until) : null);
-  projectFact("players", formatQuota(usage?.players_db, tariff?.players_limit));
+  projectFact("players", usage?.players_db == null ? null : number.format(usage.players_db));
   projectFact("quota", formatQuota(usage?.servers_db, tariff?.servers_limit));
   projectFact("servers", court ? number.format(court.servers) : null);
   projectFact("created", court ? projectDate.format(court.created_at) : null);
@@ -743,7 +766,8 @@ function renderOverview() {
     get("ready").textContent = `Готовы к проверке: ${number.format(snapshot.ready)}`;
     get("requests").textContent = number.format(snapshot.requests_hour);
     renderProject(snapshot);
-    renderChart();
+    renderTraffic();
+    renderGrowth();
   }
   renderPollInterval();
   renderAutoban();
@@ -856,6 +880,5 @@ get("search").addEventListener("input", renderRoster);
 get("decision-search").addEventListener("input", renderDecisions);
 get("telegram-search").addEventListener("input", renderSubscribers);
 window.setInterval(() => { if (currentPage === "players") updateCheckTimers(); }, 1000);
-window.addEventListener("resize", () => { if (currentPage === "overview") renderChart(); });
 setConnection("wait", "Подключение");
 activatePage(pageFromLocation());
