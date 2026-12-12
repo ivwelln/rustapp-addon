@@ -14,7 +14,7 @@ from app.clients.rustapp.client import (
 from app.core.config import Settings
 from app.crud.moderation import now_ms
 from app.crud.player_data import save_response
-from app.crud.presence import save_presence
+from app.crud.presence import confirm_presence_connection, save_presence
 from app.main import app
 from app.models import (
     CollectionJob,
@@ -27,6 +27,7 @@ from app.models import (
 )
 from app.services.dashboard.roster import DAY_MS, online_players
 from app.services.dashboard.updates import DashboardUpdates
+from app.services.moderation.collect import cache_profile
 from app.services.moderation.subscriptions import unsubscribe
 from app.services.rustapp.project_snapshots import refresh_project_snapshots
 
@@ -691,5 +692,42 @@ async def test_decision_card_persists_local_verdict_and_shows_verified_reference
             assert (await client.get("/api/dashboard")).json()["unreviewed_bans"] == 0
             app.state.dashboard_project = project + 1
             assert (await client.get(path)).status_code == 404
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.skipif(not os.getenv("MODERATION_TEST_DB_URL"), reason="Требуется тестовая PostgreSQL")
+async def test_roster_uses_confirmed_seconds_only_for_current_connection():
+    project = uuid4().int % (2**30) + 1
+    sid = "76561198000001234"
+    now = now_ms()
+    start = now - 3_700_000
+    engine = create_async_engine(os.environ["MODERATION_TEST_DB_URL"])
+    details = {
+        "player": {"status": "online", "server_id": 163, "last_no_license": True},
+        "entity": {"server_id": 163, "connected_at": start, "seconds_connected": 3661},
+    }
+    try:
+        async with async_sessionmaker(engine).begin() as db:
+            await confirm_presence_connection(db, project, now)
+            await save_presence(
+                db, project, {sid: "online"}, start * 1_000_000, server_info={sid: (163, True)}
+            )
+            await cache_profile(db, project, sid, details)
+            (player,) = await online_players(db, project, now_ms())
+            assert player["seconds_connected"] == 3661
+            assert player["session_checked_at"] >= now
+            assert player["checked_at"] is None
+            await cache_profile(db, project, sid, {"player": details["player"]})
+            (player,) = await online_players(db, project, now_ms())
+            assert player["seconds_connected"] == 3661
+            later = now_ms() + 1_000
+            await save_presence(db, project, {sid: "offline"}, (later - 1) * 1_000_000)
+            await save_presence(
+                db, project, {sid: "online"}, later * 1_000_000, server_info={sid: (163, True)}
+            )
+            (player,) = await online_players(db, project, later)
+            assert player["seconds_connected"] is None
+            assert player["session_checked_at"] is None
     finally:
         await engine.dispose()

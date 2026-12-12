@@ -49,7 +49,7 @@
 .caption-1 { font: 500 .875rem/1.25rem var(--font); }
 .caption-2 { font: 400 .875rem/1.25rem var(--font); }
 .caption-3, th, .metric h2, .report-count { font: 600 .75rem/1rem var(--font); }
-.caption-5, .player-state, .check-age, .steam, .status, .table-footer, .detail,
+.caption-5, .player-state, .check-age, .session-time, .steam, .status, .table-footer, .detail,
 .metric p, .panel-head p, .archive-totals dt {
   font: 400 .75rem/1rem var(--font);
 }
@@ -192,7 +192,10 @@ tbody tr:hover td { background: var(--control); }
 .ban-summary .rustapp-link { width: 28px; height: 28px; }
 .player-state { display: block; color: var(--muted); }
 .player-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
-.check-age {
+.player-name-line { flex-wrap: wrap; }
+.check-age { color: var(--muted); white-space: nowrap; }
+.check-age[data-late="true"] { color: var(--warning); }
+.session-time {
   display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px;
   border-radius: 4px; color: var(--muted); background: var(--control); font-variant-numeric: tabular-nums;
 }

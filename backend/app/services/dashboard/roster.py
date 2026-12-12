@@ -140,6 +140,13 @@ async def online_players(db: AsyncSession, project: int, now_ms: int) -> list[di
                     "playtime_lower_bound"
                 ),
                 live.label("active_session_ms"),
+                PlayerPlaytime.live_checked_at.label("session_checked_at"),
+                case(
+                    (
+                        latest_details == PlayerPlaytime.live_checked_at,
+                        details["payload"]["entity"]["seconds_connected"],
+                    ),
+                ).label("seconds_connected"),
                 case(
                     (show_combined, PlayerPlaytime.live_checked_at),
                     (use_annual, PlayerPlaytime.annual_checked_at),
@@ -181,6 +188,12 @@ async def online_players(db: AsyncSession, project: int, now_ms: int) -> list[di
     players = []
     for row in rows:
         player = dict(row)
+        # Never show a previous connection's timer. A newer incomplete profile
+        # does not erase the last verified sample from this connection.
+        if player["active_session_ms"] is None:
+            player["seconds_connected"] = player["session_checked_at"] = None
+        elif type(player["seconds_connected"]) is not int:
+            player["seconds_connected"] = player["active_session_ms"] // 1000
         avatars = (player.pop("steam_avatar"), player.pop("steam_avatar_medium"))
         player["avatar_url"] = next(
             (url for url in avatars if url and STEAM_AVATAR_URL.fullmatch(url)), None
