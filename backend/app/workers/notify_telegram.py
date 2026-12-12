@@ -18,7 +18,7 @@ from app.clients.telegram import (
 from app.core.config import DatabaseSettings, TelegramSettings
 from app.core.logging import configure_console_logging
 from app.db.session import open_database_sessions
-from app.services.moderation.notifications import send_next_notification
+from app.services.moderation.notifications import send_next_alert, send_next_notification
 from app.services.moderation.subscriptions import sync_subscriber_profiles
 from app.services.moderation.telegram_menu import Reply, route_update
 
@@ -83,13 +83,18 @@ async def dispatch(
     while True:
         try:
             sent = await send_next_notification(sessions, http, token)
+            alerted = sent is None and await send_next_alert(sessions, http, token)
+        except (OSError, SQLAlchemyError) as exc:
+            logger.warning("Telegram: очередь недоступна | %s", type(exc).__name__)
+            await asyncio.sleep(5)
+            continue
         except TelegramError as exc:
             logger.warning("Telegram: отправка | %s, повтор через %d с", exc, exc.retry_after)
             await asyncio.sleep(exc.retry_after)
             continue
         if sent is not None:
             logger.info("Telegram: уведомление отправлено | решение=%d сообщение=%d", *sent)
-        await asyncio.sleep(1 if sent is not None else POLL_SECONDS)
+        await asyncio.sleep(1 if sent is not None or alerted else POLL_SECONDS)
 
 
 async def run() -> None:

@@ -1,4 +1,5 @@
 import logging
+from datetime import UTC, datetime, timedelta
 from html import escape
 from urllib.parse import urlencode
 
@@ -9,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.clients.telegram import TelegramError, send_message
 from app.models import Decision, PlayerData, TelegramBanNotification, TelegramSubscription
+from app.models.moderation import TelegramRustAppAlert
 from app.services.moderation.bans import CHEATING_BAN_REASON
 from app.services.moderation.evaluate import describe
 from app.services.moderation.subscriptions import unsubscribe
@@ -87,3 +89,44 @@ async def send_next_notification(
             logger.info("Telegram: подписка недоступного чата удалена | решение=%d", decision.id)
             return None
         return notice.decision_id, notice.message_id
+
+
+def format_rustapp_alert(alert: TelegramRustAppAlert) -> str:
+    lines = [
+        f"⚠️ RustApp · {alert.problem}",
+        f"Проект №{alert.project_id}",
+        alert.endpoint,
+        f"Последний сбой: {alert.last_at.astimezone(UTC):%d.%m.%Y %H:%M:%S} UTC",
+        f"Случаев: {alert.occurrences}",
+    ]
+    if alert.retry_seconds is not None:
+        lines.append(f"Retry-After: {alert.retry_seconds} с")
+    elif alert.problem.startswith("HTTP 429"):
+        lines.append("Без Retry-After: общая пауза 60 с")
+    return "\n".join(lines)
+
+
+async def send_next_alert(
+    sessions: async_sessionmaker[AsyncSession], http: httpx2.AsyncClient, token: SecretStr
+) -> bool:
+    async with sessions.begin() as db:
+        alert = await db.scalar(
+            select(TelegramRustAppAlert)
+            .join(TelegramSubscription)
+            .where(TelegramRustAppAlert.occurrences > 0, TelegramRustAppAlert.due_at <= func.now())
+            .order_by(TelegramRustAppAlert.due_at, TelegramRustAppAlert.last_at)
+            .limit(1)
+            .with_for_update(skip_locked=True)
+        )
+        if alert is None:
+            return False
+        try:
+            await send_message(http, token, alert.chat_id, format_rustapp_alert(alert))
+        except TelegramError as exc:
+            if not exc.chat_unavailable:
+                raise
+            await unsubscribe(db, alert.chat_id)
+            return False
+        alert.occurrences = 0
+        alert.due_at = datetime.now(UTC) + timedelta(minutes=1)
+        return True

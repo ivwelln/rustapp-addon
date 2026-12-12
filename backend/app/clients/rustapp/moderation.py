@@ -116,11 +116,46 @@ def parse_cheat_report(row: dict, sid: str, server: int) -> CheatReport | None:
 async def read(
     client: RustAppClient, path: str, *, extensions: dict[str, object] | None = None, **params
 ) -> dict:
-    response = await client.get(path, params=params, extensions=extensions)
-    data = response.json()
-    if not isinstance(data, dict):
-        raise RustAppResponseError("Неожиданный формат ответа панели")
-    return data
+    async with client.checked_get(path, params=params, extensions=extensions) as response:
+        data = response.json()
+        if not isinstance(data, dict):
+            raise RustAppResponseError("Неожиданный формат ответа панели")
+        issue = response_issue(path, data, params)
+        if issue:
+            await client.alert(response.request, f"HTTP {response.status_code} · {issue}")
+        return data
+
+
+def response_issue(path: str, data: dict, params: dict) -> str | None:
+    # Report incomplete responses without changing the caller's retry or safety checks.
+    if data.get("error"):
+        return "RustApp вернул ошибку в JSON"
+    if path.endswith("/details"):
+        player = data.get("player")
+        if not isinstance(player, dict):
+            return "Профиль не содержит player"
+        if player.get("status") == "online":
+            entity = data.get("entity")
+            seconds = entity.get("seconds_connected") if isinstance(entity, dict) else None
+            if type(seconds) is not int or seconds < 0:
+                return "Нет корректного seconds_connected"
+            if type(entity.get("connected_at")) is not int:
+                return "Нет корректного connected_at"
+        try:
+            Profile.model_validate(player)
+        except ValueError:
+            return "Некорректный профиль игрока"
+    elif path.endswith(("/kill-feed", "/reports", "/ip-history", "/ban/browse")):
+        if data.get("page") != params.get("page", 0) or not isinstance(data.get("results"), list):
+            return "Некорректная страница результатов"
+    elif path.endswith("/checks"):
+        if type(data.get("total")) is not int or data["total"] < 0:
+            return "Нет числа проверок"
+    elif path.endswith("/stats"):
+        playtime = data.get("playTime")
+        if not isinstance(playtime, dict) or not isinstance(playtime.get("stats"), dict):
+            return "Нет разбивки игрового времени"
+    return None
 
 
 def results(payload: dict, *, page: int = 0) -> list[dict]:

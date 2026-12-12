@@ -155,3 +155,20 @@ class TelegramBanNotification(Base):
             postgresql_where=text("message_id IS NULL AND subscription_at IS NOT NULL"),
         ),
     )
+
+
+class TelegramRustAppAlert(Base):
+    __tablename__ = "telegram_rustapp_alerts"
+
+    chat_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("telegram_subscriptions.chat_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    project_id: Mapped[int] = mapped_column(primary_key=True)
+    endpoint: Mapped[str] = mapped_column(Text, primary_key=True)
+    problem: Mapped[str] = mapped_column(Text, primary_key=True)
+    occurrences: Mapped[int]
+    last_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    retry_seconds: Mapped[int | None] = mapped_column(BigInteger)
