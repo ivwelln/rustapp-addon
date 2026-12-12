@@ -590,7 +590,7 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
                     await db.scalars(select(Observation).where(Observation.project_id == project))
                 ).all()
                 assert len(observations) == 6
-                assert requests.count(f"/players/{sid}/details") == 1
+                assert requests.count(f"/players/{sid}/details") == 2
                 assert next(
                     observation.payload
                     for observation in observations
@@ -1128,7 +1128,7 @@ async def test_whitelist_stops_player_requests(trust_reason):
                     assert job.playtime_due_at > now_ms()
                     requests.clear()
                     await collect(db, RustAppClient(http), job, ModerationSettings())
-                    assert requests == ["kill-feed"]
+                    assert requests == ["details", "kill-feed"]
                     # A new entry checks /details before selecting the annual stats window.
                     job.requested_at = now_ms() + 100
                     requests.clear()

@@ -165,7 +165,7 @@ async def latest(db: AsyncSession, project: int, sid: str, source: str) -> Obser
 
 async def archive(
     db: AsyncSession, project: int, sid: str, source: str, data: dict, *, params: dict | None = None
-) -> None:
+) -> int:
     observed_at = now_ms()
     await save_response(db, project, sid, source, observed_at, data, params=params)
     last = await latest(db, project, sid, source)
@@ -180,6 +180,7 @@ async def archive(
                 request_params=params,
             )
         )
+    return observed_at
 
 
 async def save_kill(
