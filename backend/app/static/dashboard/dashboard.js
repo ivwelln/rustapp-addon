@@ -261,6 +261,7 @@ function renderDecision(record) {
       ["Проверка допуска к бану", evidenceDate(check.checked_at)],
       ["Причина отмены", record.state === "cancelled" ? cancellation[check.outcome] : null],
       ["Подробности проверки", check.diagnostic],
+      ["Повторная проверка сессии не ранее", check.retry_at ? evidenceDate(check.retry_at) : null],
       ["Статус RustApp", check.http_status],
       ["Убийства / смерти", check.combat_kills == null ? null : `${check.combat_kills} / ${check.combat_deaths}`],
       ["Окно подсчёта", check.combat_from == null ? null : `${evidenceDate(check.combat_from)} — ${evidenceDate(check.combat_to)}`],

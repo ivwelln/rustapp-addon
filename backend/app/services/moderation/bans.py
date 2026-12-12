@@ -4,7 +4,8 @@ from contextlib import aclosing
 from ipaddress import ip_address
 from time import time_ns
 
-from sqlalchemy import func, literal, select
+from pydantic import ValidationError
+from sqlalchemy import BigInteger, func, literal, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
@@ -17,7 +18,7 @@ from app.clients.rustapp.exceptions import (
     RustAppResponseError,
     RustAppTransportError,
 )
-from app.clients.rustapp.moderation import is_player, read, results
+from app.clients.rustapp.moderation import Profile, is_player, read, results
 from app.core.config import ModerationSettings
 from app.crud.moderation import archive, claim_ban, now_ms
 from app.crud.moderation_control import autoban_enabled
@@ -27,6 +28,7 @@ from app.crud.presence import player_is_afk, presence_is_current, save_presence
 from app.models import (
     Decision,
     PlayerData,
+    PlayerPlaytime,
     PlayerPresence,
     ReferenceBan,
     TelegramBanNotification,
@@ -52,10 +54,11 @@ from app.services.moderation.evaluate import (
 )
 from app.services.moderation.facts import MINUTE
 from app.services.moderation.patterns.private_profile_location import matches_network
-from app.services.moderation.playtime import WHITELIST_PLAYTIME_MS, live_playtime
+from app.services.moderation.playtime import WHITELIST_PLAYTIME_MS, check_live_playtime
 
 logger = logging.getLogger(__name__)
 
+PROFILE_TTL_MS = 10_000
 MARKER = "rustapp-addon:"
 CHEATING_BAN_REASON = "Чит"
 
@@ -283,6 +286,75 @@ def cancel_ban(row: Decision, outcome: str, **details: object) -> None:
     logger.info("Бан не отправлен | решение=%s исход=%s", row.id, outcome)
 
 
+async def recent_ban_profile(
+    db: AsyncSession, row: Decision, current: PlayerPresence, now: int
+) -> tuple[Profile, dict, int] | None:
+    if current.server_id != row.server_id or current.is_pirated is not True:
+        return None
+    # The profile and timer must be from the SAME response and WebSocket session.
+    sample = (
+        await db.execute(
+            select(PlayerData.responses["details"], PlayerPlaytime.live_checked_at)
+            .join_from(
+                PlayerData,
+                PlayerPlaytime,
+                (PlayerPlaytime.project_id == PlayerData.project_id)
+                & (PlayerPlaytime.steam_id == PlayerData.steam_id),
+            )
+            .where(
+                PlayerData.project_id == row.project_id,
+                PlayerData.steam_id == row.steam_id,
+                PlayerPlaytime.live_server_id == row.server_id,
+                PlayerPlaytime.live_session_key == row.connected_at,
+                PlayerPlaytime.live_checked_at.between(now - PROFILE_TTL_MS, now),
+            )
+        )
+    ).one_or_none()
+    if sample is None:
+        return None
+    entry, observed_at = sample
+    if not isinstance(entry, dict) or entry.get("observed_at") != observed_at:
+        return None
+    details = entry.get("payload")
+    if not isinstance(details, dict):
+        return None
+    try:
+        profile = Profile.model_validate(details.get("player"))
+    except ValidationError:
+        return None
+    if (
+        profile.project_id != row.project_id
+        or profile.steam_id != row.steam_id
+        or profile.status != "online"
+        or profile.server_id != row.server_id
+        or profile.last_no_license is not True
+        or not profile.ip
+        or check_live_playtime(details, observed_at, current)[0] is None
+    ):
+        return None
+    return profile, details, observed_at
+
+
+def defer_session_check(row: Decision, diagnostic: str) -> None:
+    now = now_ms()
+    attempts = (row.eligibility or {}).get("session_attempts", 0) + 1
+    delay = (10, 30, 60)[min(attempts, 3) - 1]
+    row.eligibility = {
+        "checked_at": now,
+        "outcome": "session_unavailable",
+        "diagnostic": diagnostic,
+        "session_attempts": attempts,
+        "retry_at": now + delay * 1000,
+    }
+    logger.info(
+        "Бан отложен: %s | решение=%s попытка=%s повтор через %s с",
+        diagnostic,
+        row.id,
+        attempts,
+        delay,
+    )
+
+
 async def deliver(
     sessions: async_sessionmaker[AsyncSession],
     client: RustAppClient,
@@ -310,6 +382,8 @@ async def deliver(
                 Decision.project_id == project,
                 Decision.server_id == settings.server_id,
                 Decision.state == "pending",
+                func.coalesce(Decision.eligibility["retry_at"].astext.cast(BigInteger), 0)
+                <= now_ms(),
                 ~unresolved,
                 ~player_is_afk(Decision.project_id, Decision.steam_id),
             )
@@ -336,11 +410,16 @@ async def deliver(
             await whitelist_for_playtime(db, project, sid)
             cancel_ban(row, "protected")
             return
-        profile_observed_at = time_ns()
-        profile, details = await fetch_profile(client, project, sid)
-        hours_observed_at = now_ms()
-        licensed = await cache_profile(db, project, sid, details)
-        if licensed or profile.last_no_license is not True:
+        cached = await recent_ban_profile(db, row, current, now)
+        if cached is None:
+            profile_observed_at = time_ns()
+            profile, details = await fetch_profile(client, project, sid)
+            hours_observed_at = now_ms()
+            await cache_profile(db, project, sid, details)
+        else:
+            profile, details, hours_observed_at = cached
+            profile_observed_at = hours_observed_at * 1_000_000
+        if profile.last_no_license is not True:
             cancel_ban(row, "client_unconfirmed")
             return
         if profile.server_id != row.server_id:
@@ -352,9 +431,10 @@ async def deliver(
         if profile.status != "online":
             cancel_ban(row, "session_changed")
             return
-        live = live_playtime(details, hours_observed_at)
-        if live is not None and not live.matches(current):
-            live = None
+        live, diagnostic = check_live_playtime(details, hours_observed_at, current)
+        if live is None:
+            defer_session_check(row, diagnostic)
+            return
         allowed = {
             code: match
             for code, match in row.matches.items()
@@ -371,9 +451,6 @@ async def deliver(
                 if code not in allowed or code == "P01":
                     continue
                 if code == "P11":
-                    if live is None:
-                        blockers.append("session_unavailable")
-                        continue
                     if live.started_at != allowed[code]["evidence"].get("session_started_at"):
                         blockers.append("session_changed")
                         continue
@@ -470,7 +547,7 @@ async def deliver(
                 reason = describe(pattern, allowed[pattern], reference_ban_id=reference_ban_id)
         # Ban history pagination can outlive a session. Refresh the client identity again
         # if the earlier profile is no longer recent, before claiming the decision.
-        if time_ns() - profile_observed_at > 10_000_000_000:
+        if time_ns() - profile_observed_at > PROFILE_TTL_MS * 1_000_000:
             profile, details = await fetch_profile(client, project, sid)
             hours_observed_at = now_ms()
             if (
@@ -484,9 +561,14 @@ async def deliver(
                 return
             if settings.protect_teamed_players and not verify_solo_player(row, details["player"]):
                 return
-        live = live_playtime(details, hours_observed_at)
-        if live is not None and not live.matches(current):
-            live = None
+            refreshed, diagnostic = check_live_playtime(details, hours_observed_at, current)
+            if refreshed is None:
+                defer_session_check(row, diagnostic)
+                return
+            if refreshed.started_at != live.started_at:
+                cancel_ban(row, "session_changed")
+                return
+            live = refreshed
         if pattern == "P13" and (
             not profile.private_without_date
             or not matches_network(profile.network, settings.patterns.P13)
@@ -539,8 +621,7 @@ async def deliver(
                 claimed.state = "pending"
                 return
             if pattern == "P11" and (
-                live is None
-                or live.started_at != allowed[pattern]["evidence"].get("session_started_at")
+                live.started_at != allowed[pattern]["evidence"].get("session_started_at")
                 or now_ms() - live.started_at >= settings.patterns.P11.session_minutes * MINUTE
             ):
                 claimed.state = "pending"

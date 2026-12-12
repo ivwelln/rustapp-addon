@@ -137,6 +137,7 @@ async def test_unknown_afk_player_gets_only_targeted_profile_and_bounded_retry()
         "live_only",
         "combined_three_hours",
         "missing_live_hours",
+        "different_timer_session",
         "protected_on_recheck",
         "long_playtime",
         "incomplete_year",
@@ -247,6 +248,7 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
             ]
         feed.sort(key=lambda kill: kill["created_at"], reverse=True)
     submitted = []
+    timer_restored = False
     before_delivery = False
     bans = [
         dict(
@@ -296,22 +298,20 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
             if before_delivery and outcome == "unknown_team":
                 profile.pop("team", None)
             data = {"player": profile}
-            if not (before_delivery and outcome == "missing_live_hours"):
-                seconds = {"live_only": 10_800, "combined_three_hours": 100}.get(outcome, 0)
-                data["entity"] = {
-                    "connected_at": start,
-                    "server_id": profile["server_id"],
-                    "seconds_connected": seconds
-                    if before_delivery or outcome == "live_only"
-                    else 0,
-                }
+            seconds = {"live_only": 10_800, "combined_three_hours": 100}.get(outcome, 0)
+            data["entity"] = {
+                "connected_at": start,
+                "server_id": profile["server_id"],
+                "seconds_connected": seconds if before_delivery or outcome == "live_only" else 0,
+            }
+            if before_delivery and outcome == "missing_live_hours" and not timer_restored:
+                del data["entity"]["seconds_connected"]
         elif path.endswith("/checks"):
             data = {"total": 5, "results": [{"private": "omit"}]}
         elif path.endswith("/stats"):
             start_at = int(req.url.params["time_from"])
             end_at = int(req.url.params["time_to"])
-            if not (before_delivery and outcome == "missing_live_hours"):
-                assert end_at == start - 1
+            assert end_at == start - 1
             day_ms = 86_400_000
             buckets = {
                 str(day): {"date": day, "hours_played": 0}
@@ -596,7 +596,35 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
                     for observation in observations
                     if observation.source == "checks"
                 ) == {"total": 5}
+                cache = await db.get(PlayerPlaytime, (project, sid))
+                if outcome == "different_timer_session":
+                    cache.live_session_key -= 1
+                if outcome in {
+                    "other_server", "became_licensed", "unknown_license", "combined_three_hours",
+                    "has_teammate", "unknown_team", "missing_live_hours",
+                }:
+                    # The player changes after the last confirmed profile expires.
+                    data = await db.get(PlayerData, (project, sid))
+                    cache.live_checked_at = now - 11_000
+                    await save_response(
+                        db, project, sid, "details", cache.live_checked_at,
+                        data.responses["details"]["payload"],
+                    )
             before_delivery = True
+            if outcome == "missing_live_hours":
+                requests.clear()
+                await deliver(sessions, client, project, settings)
+                await deliver(sessions, client, project, settings)
+                assert requests == [f"/players/{sid}/details"] and not submitted
+                async with sessions.begin() as db:
+                    row = await db.scalar(select(Decision).where(Decision.project_id == project))
+                    assert row.state == "pending"
+                    check = row.eligibility
+                    assert check["outcome"] == "session_unavailable"
+                    assert "seconds_connected" in check["diagnostic"]
+                    assert check["retry_at"] == check["checked_at"] + 10_000
+                    row.eligibility = {**check, "retry_at": now - 1}
+                timer_restored = True
             expected_guard = {
                 "has_teammate": "has_teammate",
                 "unknown_team": "team_unavailable",
@@ -635,7 +663,6 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
                 "long_playtime",
                 "incomplete_year",
                 "combined_three_hours",
-                "missing_live_hours",
             }:
                 await deliver(sessions, client, project, settings)
                 async with sessions() as db:
@@ -644,7 +671,6 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
                     assert row.state == "cancelled"
                     failure = {
                         "incomplete_year": "incomplete_stats",
-                        "missing_live_hours": "session_unavailable",
                     }.get(outcome)
                     assert player.is_whitelisted == (failure is None)
                     assert row.eligibility["outcome"] == (failure or "protected")
@@ -728,6 +754,12 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
                 http.event_hooks["request"].remove(disable_during_stats)
             with pytest.raises(RustAppTimeoutError):
                 await deliver(sessions, client, project, settings)
+            if outcome == "confirmed":
+                assert requests.count(f"/players/{sid}/details") == 2  # only during collection
+            if outcome == "different_timer_session":
+                assert requests.count(f"/players/{sid}/details") == 3
+            if outcome == "missing_live_hours":
+                assert requests.count(f"/players/{sid}/details") == 2  # initial failure and retry
             assert "Отправка бессрочного бана" in caplog.text
             assert "Блокировка подтверждена" not in caplog.text
             await deliver(sessions, client, project, settings)
