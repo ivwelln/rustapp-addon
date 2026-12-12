@@ -127,12 +127,17 @@ function rosterRow(record) {
   const state = element("span", record.status === "afk" ? "AFK" : "Онлайн", "player-state");
   state.dataset.afk = record.status === "afk";
   const checkAge = element("span", "", "check-age");
-  checkAge.setAttribute("role", "img");
-  const checkClock = element("span", "", "check-clock");
-  checkClock.setAttribute("aria-hidden", "true");
-  checkAge.append(checkClock, element("span", "", "check-seconds"));
+  nameLine.append(checkAge);
+  const session = element("span", "", "session-time");
+  const icon = element("span", "", "check-clock");
+  icon.setAttribute("aria-hidden", "true");
+  const seconds = record.seconds_connected;
+  session.append(icon, document.createTextNode(seconds == null ? "—" : sessionDuration(seconds)));
+  session.title = seconds == null ? "Нет подтверждённого таймера текущей сессии"
+    : `Сессия RustApp: ${number.format(seconds)} с на ${evidenceTime.format(record.session_checked_at)}`;
+  session.setAttribute("aria-label", session.title);
   const meta = element("div", "", "player-meta");
-  meta.append(state, checkAge);
+  meta.append(state, session);
   info.append(nameLine, meta);
   identityGroup.append(avatarGroup, info);
   identity.append(identityGroup);
@@ -261,6 +266,7 @@ function renderDecision(record) {
       ["Проверка допуска к бану", evidenceDate(check.checked_at)],
       ["Причина отмены", record.state === "cancelled" ? cancellation[check.outcome] : null],
       ["Подробности проверки", check.diagnostic],
+      ["Повторная проверка сессии не ранее", check.retry_at ? evidenceDate(check.retry_at) : null],
       ["Статус RustApp", check.http_status],
       ["Убийства / смерти", check.combat_kills == null ? null : `${check.combat_kills} / ${check.combat_deaths}`],
       ["Окно подсчёта", check.combat_from == null ? null : `${evidenceDate(check.combat_from)} — ${evidenceDate(check.combat_to)}`],
@@ -378,18 +384,24 @@ get("decision-review").addEventListener("submit", async (event) => {
   }
 });
 
+function sessionDuration(seconds) {
+  return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+    .map((value) => String(value).padStart(2, "0")).join(":");
+}
+
 function updateCheckTimers() {
   if (!snapshot) return;
   const now = Date.parse(snapshot.updated_at) + performance.now() - snapshotReceivedAt;
+  const recent = Math.max(60, snapshot.poll_seconds * 2);
   for (const badge of get("rows").querySelectorAll(".check-age")) {
     const checked = Number(badge.dataset.checkedAt);
     const seconds = checked > 0 ? Math.max(0, Math.floor((now - checked) / 1000)) : null;
-    const label = seconds == null ? "—" : String(seconds);
-    const value = badge.querySelector(".check-seconds");
-    if (value.textContent === label) continue;
-    value.textContent = label;
+    const label = seconds == null ? "нет проверок" : seconds <= recent ? "недавно"
+      : seconds <= recent * 3 ? "давно" : "очень давно";
+    if (badge.textContent !== label) badge.textContent = label;
+    badge.dataset.late = seconds > recent;
     badge.title = seconds == null ? "Автоматической проверки ещё не было"
-      : `С последней автоматической проверки: ${seconds} с`;
+      : `Последняя проверка: ${evidenceTime.format(checked)} (${seconds} с назад)`;
     badge.setAttribute("aria-label", badge.title);
   }
 }

@@ -23,7 +23,7 @@ from app.services.dashboard.decisions import decision_details
 from app.services.moderation.subscriptions import handle_subscription
 
 logger = logging.getLogger(__name__)
-POLL_OPTIONS = (30, 60, 90, 120, 150)
+POLL_OPTIONS = (10, 30, 60, 90, 120, 150)
 RECENT_LIMIT = 8
 PRIVATE_CHAT_ONLY = "Откройте личный чат с ботом и отправьте /menu."
 STATES = {

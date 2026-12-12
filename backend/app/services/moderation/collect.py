@@ -116,8 +116,8 @@ async def whitelisted_online_kills(
 
 
 async def cache_profile(db: AsyncSession, project: int, sid: str, data: dict) -> bool:
-    await archive(db, project, sid, "details", data)
-    live = live_playtime(data, now_ms())
+    observed_at = await archive(db, project, sid, "details", data)
+    live = live_playtime(data, observed_at)
     if live is not None:
         presence = await db.get(PlayerPresence, (project, sid), populate_existing=True)
         if presence is not None and live.matches(presence):
@@ -249,26 +249,17 @@ async def collect(
     def needs_refresh(source: str) -> bool:
         return now - cached.get(source, {}).get("observed_at", 0) >= JOIN_DATA_TTL
 
-    last_profile = cached.get("details", {}).get("payload")
-    observed_profile_at: int | None = None
+    # The connection timer and client identity change independently of annual stats.
+    observed_profile_at = now_ms()
+    profile, data = await fetch_profile(client, project, sid)
+    if await cache_profile(db, project, sid, data):
+        job.collected_at, job.due_at = now, None
+        logger.info("Белый список: добавлен игрок по лицензии из профиля | SteamID=%s", sid)
+        return
+    live = live_playtime(data, now_ms())
+    if live is not None and not live.matches(presence):
+        live = None
     check_playtime = fresh or job.playtime_due_at is None or job.playtime_due_at <= now
-    live = None
-    if check_playtime or last_profile is None or presence.server_id is None:
-        observed_profile_at = now_ms()
-        profile, data = await fetch_profile(client, project, sid)
-        if await cache_profile(db, project, sid, data):
-            job.collected_at, job.due_at = now, None
-            logger.info("Белый список: добавлен игрок по лицензии из профиля | SteamID=%s", sid)
-            return
-        sample = live_playtime(data, now_ms())
-        if sample is not None and sample.matches(presence):
-            live = sample
-    else:
-        profile = Profile.model_validate(last_profile["player"])
-        live = live_playtime(last_profile, cached["details"]["observed_at"])
-        if live is not None and not live.matches(presence):
-            live = None
-        logger.debug("PostgreSQL: профиль использован из кэша | SteamID=%s", sid)
     if check_playtime:
         confirmed = await screen_playtime(db, client, job, live)
         if confirmed >= WHITELIST_PLAYTIME_MS:
@@ -364,13 +355,12 @@ async def collect(
         or not await presence_is_current(db, project, now_ms())
     ):
         return
-    if observed_profile_at is not None:
-        if profile.status not in PRESENT:
-            return
-        if profile.server_id is not None:
-            observe_server(
-                db, presence, profile.server_id, profile.last_no_license, observed_profile_at
-            )
+    if profile.status not in PRESENT:
+        return
+    if profile.server_id is not None:
+        observe_server(
+            db, presence, profile.server_id, profile.last_no_license, observed_profile_at
+        )
     if (
         presence.active_since != active_since
         or presence.server_id != settings.server_id

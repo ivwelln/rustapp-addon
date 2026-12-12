@@ -133,13 +133,13 @@ def hours_proof_is_current(proof: dict | None, now: int) -> bool:
 
 
 async def verify_ban_hours(
-    db: AsyncSession, client: RustAppClient, decision: Decision, live: LivePlaytime | None
+    db: AsyncSession, client: RustAppClient, decision: Decision, live: LivePlaytime
 ) -> bool:
     project, sid, checked_at = decision.project_id, decision.steam_id, now_ms()
-    live_ms = live.within_year(checked_at) if live else 0
+    live_ms = live.within_year(checked_at)
     params = {
         "time_from": checked_at - YEAR_MS + 1,
-        "time_to": live.started_at - 1 if live else checked_at,
+        "time_to": live.started_at - 1,
     }
     if live_ms >= WHITELIST_PLAYTIME_MS:
         return await record_ban_hours(db, decision, live, live_ms, live_ms, params)
@@ -174,27 +174,25 @@ async def verify_ban_hours(
         return False
     await archive(db, project, sid, "research-stats-window", {"params": params, "response": raw})
     await cache_days(db, project, sid, raw, params, now_ms())
-    await save_annual(
-        db, project, sid, duration, checked_at, before=live.started_at if live else None
-    )
+    await save_annual(db, project, sid, duration, checked_at, before=live.started_at)
     return await record_ban_hours(db, decision, live, duration + live_ms, live_ms, params)
 
 
 async def record_ban_hours(
     db: AsyncSession,
     decision: Decision,
-    live: LivePlaytime | None,
+    live: LivePlaytime,
     total: int,
     live_ms: int,
     params: dict,
 ) -> bool:
     protected = total >= WHITELIST_PLAYTIME_MS
     decision.eligibility = {
-        "checked_at": live.observed_at if live else now_ms(),
+        "checked_at": live.observed_at,
         "pirated": True,
         "project_ms": total,
-        "active_session_ms": live_ms if live else None,
-        "outcome": "protected" if protected else "eligible" if live else "session_unavailable",
+        "active_session_ms": live_ms,
+        "outcome": "protected" if protected else "eligible",
         **params,
     }
     if protected:
@@ -203,11 +201,6 @@ async def record_ban_hours(
             "Бан отменён: белый список по часам RustApp | SteamID=%s часы=%.2f",
             decision.steam_id,
             total / HOUR,
-        )
-    elif live is None:
-        logger.info(
-            "Бан отменён: RustApp не подтвердил длительность текущей сессии | SteamID=%s",
-            decision.steam_id,
         )
     else:
         return True

@@ -107,7 +107,7 @@ async def test_menu_handles_commands_and_callbacks_against_postgresql(monkeypatc
             callback("autoban:off"),
             callback("autoban:on"),
             callback("interval"),
-            callback("interval:60"),
+            callback("interval:10"),
             callback("stats"),
             callback("decisions"),
             callback("bans"),
@@ -160,9 +160,9 @@ async def test_menu_handles_commands_and_callbacks_against_postgresql(monkeypatc
         assert "autoban:on" in callbacks(replies[1])
         assert "autoban:on" in callbacks(replies[2])
         assert "autoban:off" in callbacks(replies[3])
-        expected_intervals = {f"interval:{seconds}" for seconds in (30, 60, 90, 120, 150)}
+        expected_intervals = {f"interval:{seconds}" for seconds in (10, 30, 60, 90, 120, 150)}
         assert set(callbacks(replies[4])) == expected_intervals | {"menu"}
-        assert "Текущий интервал: 60 с." in replies[5]["text"]
+        assert "Текущий интервал: 10 с." in replies[5]["text"]
         assert "За 1 минуту: 2\nЗа 15 минут: 3\nЗа час: 4\nЗа сутки: 5" in replies[6]["text"]
         assert callbacks(replies[7])[:2] == [f"decision:decisions:{pending_id}",
                                              f"decision:decisions:{issued_id}"]
@@ -179,7 +179,7 @@ async def test_menu_handles_commands_and_callbacks_against_postgresql(monkeypatc
         async with sessions() as db:
             assert not await autoban_enabled(db, project)
             assert await autoban_enabled(db, project + 1)
-            assert await player_poll_seconds(db, project) == 60
+            assert await player_poll_seconds(db, project) == 10
             assert await player_poll_seconds(db, project + 1) == 150
     finally:
         await engine.dispose()
