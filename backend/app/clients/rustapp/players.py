@@ -11,7 +11,7 @@ async def fetch_players_page(
     page: int,
     limit: int,
 ) -> RustAppPlayersPage:
-    response = await client.get(
+    async with client.checked_get(
         "/players/browse-full",
         params={
             "page": page,
@@ -22,9 +22,8 @@ async def fetch_players_page(
             "only_with_comment": False,
             "sort": "created_at",
         },
-    )
-
-    try:
-        return RustAppPlayersPage.model_validate_json(response.content)
-    except ValidationError:
-        raise RustAppResponseError("Некорректный ответ со списком игроков RustApp") from None
+    ) as response:
+        try:
+            return RustAppPlayersPage.model_validate_json(response.content)
+        except ValidationError:
+            raise RustAppResponseError("Некорректный ответ со списком игроков RustApp") from None
