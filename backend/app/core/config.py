@@ -53,7 +53,7 @@ class ModerationSettings(BaseSettings):
     )
     server_id: int = Field(default=163, gt=0)
     initial_ban_pages: int = Field(default=1, ge=1)
-    request_interval: float = Field(default=1.0, gt=0)
+    request_interval: float = Field(default=2.0, gt=0)
     protect_teamed_players: bool = True
     require_positive_kd: bool = True
     patterns: Patterns = Patterns()
