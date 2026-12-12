@@ -194,7 +194,9 @@ tbody tr:hover td { background: var(--control); }
 .player-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
 .player-name-line { flex-wrap: wrap; }
 .check-age { color: var(--muted); white-space: nowrap; }
-.check-age[data-late="true"] { color: var(--warning); }
+.check-age[data-age="recent"] { color: var(--accent); }
+.check-age[data-age="late"] { color: var(--warning); }
+.check-age[data-age="stale"] { color: var(--error); }
 .session-time {
   display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px;
   border-radius: 4px; color: var(--muted); background: var(--control); font-variant-numeric: tabular-nums;

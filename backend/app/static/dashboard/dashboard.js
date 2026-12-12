@@ -396,10 +396,13 @@ function updateCheckTimers() {
   for (const badge of get("rows").querySelectorAll(".check-age")) {
     const checked = Number(badge.dataset.checkedAt);
     const seconds = checked > 0 ? Math.max(0, Math.floor((now - checked) / 1000)) : null;
-    const label = seconds == null ? "нет проверок" : seconds <= recent ? "недавно"
-      : seconds <= recent * 3 ? "давно" : "очень давно";
-    if (badge.textContent !== label) badge.textContent = label;
-    badge.dataset.late = seconds > recent;
+    const [age, label] = seconds == null ? ["unknown", "нет проверок"]
+      : seconds <= recent ? ["recent", "недавно"]
+      : seconds <= recent * 3 ? ["late", "давно"] : ["stale", "очень давно"];
+    if (badge.dataset.age !== age) {
+      badge.dataset.age = age;
+      badge.textContent = label;
+    }
     badge.title = seconds == null ? "Автоматической проверки ещё не было"
       : `Последняя проверка: ${evidenceTime.format(checked)} (${seconds} с назад)`;
     badge.setAttribute("aria-label", badge.title);
