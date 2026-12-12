@@ -289,10 +289,10 @@ async def test_dashboard_manual_whitelist_and_live_interval(monkeypatch):
             interval_path = f"{snapshot_path}/poll-interval"
             whitelist_path = f"{snapshot_path}/players/{manual}/whitelist"
             assert (await client.get(snapshot_path)).json()["poll_seconds"] == 150
-            for seconds in (29, 181):
+            for seconds in (9, 181):
                 response = await client.put(interval_path, json={"seconds": seconds})
                 assert response.status_code == 422
-            for seconds in (30, 180):
+            for seconds in (10, 30, 180):
                 response = await client.put(interval_path, json={"seconds": seconds})
                 assert response.json() == {"seconds": seconds}
             changed = await client.put(interval_path, json={"seconds": 45})

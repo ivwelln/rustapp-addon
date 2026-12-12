@@ -156,7 +156,7 @@ class EnabledSetting(BaseModel):
 class PollIntervalSetting(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    seconds: int = Field(strict=True, ge=30, le=180)
+    seconds: int = Field(strict=True, ge=10, le=180)
 
 
 def verify_same_origin(request: Request) -> None:
