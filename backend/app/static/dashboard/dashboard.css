@@ -386,7 +386,6 @@ body {
   min-height: 100dvh;
   background: radial-gradient(ellipse at 7% 4%, #263b32 0, transparent 46%),
     radial-gradient(ellipse at 100% 45%, #182c41 0, transparent 50%), #090e13;
-  background-attachment: fixed;
   --surface: #111921;
   --control: #1c2730;
   --border: #ffffff21;
@@ -433,3 +432,13 @@ button[data-glass-host] { font: 600 .86rem/1.1 var(--font); }
 .native-switch input { width: 22px; height: 22px; }
 .native-slider { display: grid; font-size: .8rem; }
 .native-slider input { width: 100%; min-height: 36px; }
+
+/* Large overview panels move with the page. Use a static highlight instead of
+   sampling the backdrop into a canvas while scrolling. */
+.overview-surface {
+  background: radial-gradient(ellipse at 92% 3%,
+      color-mix(in srgb, var(--chart-accent, var(--accent)) 9%, transparent), transparent 66%),
+    linear-gradient(145deg, #ffffff08, transparent 48%), color-mix(in srgb, var(--surface) 91%, transparent);
+  border-color: #ffffff26;
+  box-shadow: inset 0 1px 0 #ffffff0c;
+}

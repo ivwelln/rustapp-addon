@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 import { GlassButton } from './components/liquid-glass/glass-button'
-import { GlassCard } from './components/liquid-glass/glass-card'
 import { GlassTabs } from './components/liquid-glass/glass-tabs'
 import { Switch } from './components/liquid-glass/controls/Switch'
 import { RangeSlider } from './components/liquid-glass/controls/RangeSlider'
@@ -87,7 +86,7 @@ function Project({ data }: { data: Snapshot }) {
     ['Проект создан', court && date.format(court.created_at)],
   ] as const
   return (
-    <GlassCard className="panel project-overview" blur={14} tint={0.42}>
+    <section className="panel overview-surface project-overview">
       <h2>Проект и сервер</h2>
       <dl className="project-facts">
         {facts.map(
@@ -104,7 +103,7 @@ function Project({ data }: { data: Snapshot }) {
         {sub ? `Проверка тарифа ${dateTime.format(new Date(sub.fetched_at))}` : 'Тариф пока недоступен'}
         {usage?.updated_at && ` · Использование на ${dateTime.format(usage.updated_at)}`}
       </p>
-    </GlassCard>
+    </section>
   )
 }
 function Settings({ data, connected, update }: LiveProps) {
@@ -137,7 +136,7 @@ function Settings({ data, connected, update }: LiveProps) {
     }
   }
   return (
-    <GlassCard className="panel settings" blur={14} tint={0.5}>
+    <section className="panel overview-surface settings">
       <h2>Настройки модерации</h2>
       <div className="settings-summary">
         <article className="metric">
@@ -215,7 +214,7 @@ function Settings({ data, connected, update }: LiveProps) {
       <p className="setting-message caption-5" role="status" data-error={failure}>
         {notice}
       </p>
-    </GlassCard>
+    </section>
   )
 }
 export function Overview(props: LiveProps) {
@@ -229,7 +228,7 @@ export function Overview(props: LiveProps) {
       <Project data={data} />
       <div className="overview-grid">
         <Settings {...props} />
-        <GlassCard className="panel chart-panel chart-traffic" tint={0.48} blur={14}>
+        <section className="panel overview-surface chart-panel chart-traffic">
           <div className="chart-heading">
             <div>
               <p className="chart-kicker">Нагрузка · 60 минут</p>
@@ -255,9 +254,9 @@ export function Overview(props: LiveProps) {
               }),
             }}
           />
-        </GlassCard>
+        </section>
       </div>
-      <GlassCard className="panel chart-panel chart-growth" blur={14} tint={0.48}>
+      <section className="panel overview-surface chart-panel chart-growth">
         <div className="chart-heading">
           <div>
             <p className="chart-kicker">История · 30 дней</p>
@@ -303,7 +302,7 @@ export function Overview(props: LiveProps) {
           Один снимок в день в 23:00 МСК. При сбое повторяем через 5 минут. Прирост — разница между двумя
           соседними дневными снимками.
         </p>
-      </GlassCard>
+      </section>
       <p className="sr-only" id="chart-help">
         Наведите курсор, коснитесь графика или используйте клавиши со стрелками, чтобы узнать точное
         значение.
