@@ -14,10 +14,11 @@ class DashboardChart {
     this.index = null;
     this.options = null;
     this.layout = null;
-    new ResizeObserver(([entry]) => {
+    this.observer = new ResizeObserver(([entry]) => {
       const {width, height} = entry.contentRect;
       if (width !== this.width || height !== this.height) this.draw();
-    }).observe(frame);
+    });
+    this.observer.observe(frame);
     this.svg.addEventListener("pointermove", (event) => {
       if (event.pointerType !== "touch") this.selectAt(event);
     });
@@ -42,6 +43,8 @@ class DashboardChart {
     });
     frame.addEventListener("blur", () => this.select(null));
   }
+
+  destroy() { this.observer.disconnect(); }
 
   static svgNode(tag, attrs = {}, text = "") {
     const node = document.createElementNS("http://www.w3.org/2000/svg", tag);

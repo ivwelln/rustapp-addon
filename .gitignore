@@ -12,3 +12,6 @@ __pycache__/
 /requests.txt
 notes.txt
 /.rustapp-research/
+
+node_modules/
+/backend/app/static/dashboard/dist/

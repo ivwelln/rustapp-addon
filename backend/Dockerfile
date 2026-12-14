@@ -1,3 +1,10 @@
+FROM node:22-bookworm-slim AS dashboard
+WORKDIR /build/frontend
+COPY frontend/package*.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
+COPY frontend/ ./
+RUN npm run build
+
 # –––––––––––––––– BASE ––––––––––––––––
 FROM python:3.12-slim-trixie AS base
 
@@ -39,6 +46,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 COPY --chown=app:app . .
 
+COPY --from=dashboard --chown=app:app /build/app/static/dashboard/dist ./app/static/dashboard/dist
+
 USER app:app
 
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
@@ -52,6 +61,8 @@ COPY --from=builder /app/.venv /app/.venv
 COPY --chown=app:app app ./app
 COPY --chown=app:app alembic.ini ./
 COPY --chown=app:app migrations ./migrations
+
+COPY --from=dashboard --chown=app:app /build/app/static/dashboard/dist ./app/static/dashboard/dist
 
 USER app:app
 

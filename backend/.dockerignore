@@ -14,3 +14,5 @@ htmlcov
 **/secrets
 requests.txt
 notes.txt
+frontend/node_modules
+app/static/dashboard/dist

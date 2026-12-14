@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru">
+<html lang="ru" class="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -8,9 +8,10 @@
   <meta name="description" content="Игроки, решения модерации и статистика проекта RustApp.">
   <title>$title · RustApp</title>
   <link rel="icon" href="/dashboard-assets/rustapp.ico">
+  <link rel="stylesheet" href="/dashboard-assets/glass.css">
   <link rel="stylesheet" href="/dashboard-assets/dashboard.css">
   <script src="/dashboard-assets/charts.js" defer></script>
-  <script src="/dashboard-assets/dashboard.js" defer></script>
+  <script type="module" src="/dashboard-assets/dashboard.js"></script>
   <script type="module" src="/dashboard-assets/rustapp-logo.js"></script>
 </head>
 <body data-current-page="$page">
@@ -49,169 +50,28 @@
     </div>
   </header>
   <main class="shell" id="dashboard-main" tabindex="-1">
-    <div class="dashboard-meta caption-2">
-      <p id="project-meta"></p>
-      <p class="connection" id="connection" data-state="wait" role="status" hidden>
-        <span id="connection-label"></span>
-      </p>
-    </div>
+    <div id="dashboard"></div>
     <noscript><p class="notice body-6">Для живых данных включите JavaScript. Справочник правил доступен без него.</p></noscript>
-    <p id="error" class="notice body-6" role="status" hidden></p>
     <section class="dashboard-page" data-page="overview" aria-labelledby="overview-title" $overview_hidden>
       <div class="intro">
         <h1 id="overview-title" tabindex="-1">Обзор проекта</h1>
         <p>Сведения о сервере, управление модерацией и нагрузка на RustApp.</p>
       </div>
-      <section class="panel project-overview" aria-labelledby="project-overview-title">
-        <h2 id="project-overview-title">Проект и сервер</h2>
-        <dl class="project-facts" id="project-facts" hidden>
-          <div id="project-server-row" hidden><dt>Сервер наблюдения</dt><dd id="project-server"></dd></div>
-          <div id="project-plan-row" hidden><dt>Тариф RustApp</dt><dd id="project-plan"></dd></div>
-          <div id="project-expiry-row" hidden><dt>Действует до</dt><dd id="project-expiry"></dd></div>
-          <div id="project-players-row" hidden><dt>Всего игроков в базе RustApp</dt><dd id="project-players"></dd></div>
-          <div id="project-quota-row" hidden><dt>Серверы по тарифу</dt><dd id="project-quota"></dd></div>
-          <div id="project-servers-row" hidden><dt>Серверов в проекте</dt><dd id="project-servers"></dd></div>
-          <div id="project-created-row" hidden><dt>Проект создан</dt><dd id="project-created"></dd></div>
-        </dl>
-        <p id="project-status" class="project-status caption-2">Ожидаем сведения RustApp</p>
-      </section>
-      <div class="overview-grid">
-        <section class="panel settings" aria-labelledby="settings-title">
-          <h2 id="settings-title">Настройки модерации</h2>
-          <div class="metrics settings-grid">
-            <article class="metric">
-              <h3>Очередь проверок</h3><strong id="queue">…</strong>
-              <p id="ready">Готовы к проверке: …</p>
-              <form id="poll-form">
-                <div class="interval-label">
-                  <label for="poll-seconds">Интервал</label>
-                  <output id="poll-value" for="poll-seconds">—</output>
-                </div>
-                <div class="interval-controls">
-                  <input id="poll-seconds" type="range" min="10" max="180" step="1" value="150" disabled>
-                  <div class="interval-bounds" aria-hidden="true"><span>10 с</span><span>180 с</span></div>
-                  <button id="poll-save" type="submit" class="refresh button-sm" disabled>Сохранить</button>
-                </div>
-                <p id="poll-current" hidden></p>
-                <p id="poll-message" class="setting-message" role="status" hidden></p>
-              </form>
-            </article>
-            <article class="metric">
-              <h3>Автобаны</h3><strong id="autoban-state">…</strong>
-              <button id="autoban-toggle" class="refresh button-sm" type="button" disabled>Изменить</button>
-              <p id="autoban-message" class="setting-message" role="status" hidden></p>
-            </article>
-          </div>
-        </section>
-        <section class="panel chart-panel chart-traffic" aria-labelledby="traffic-title">
-          <div class="chart-heading">
-            <div><p class="chart-kicker">Нагрузка · 60 минут</p><h2 id="traffic-title">Запросы к RustApp</h2></div>
-            <p class="chart-summary"><strong id="requests">…</strong><span>за последний час</span></p>
-          </div>
-          <div class="chart-frame" id="traffic-chart" role="group" aria-label="Запросы к RustApp по минутам" aria-describedby="chart-help" tabindex="-1">
-            <svg aria-hidden="true"></svg>
-            <div class="chart-tooltip" aria-hidden="true" hidden><strong></strong><span></span></div>
-            <p class="chart-empty">Ожидаем данные…</p>
-            <p class="chart-announcement sr-only" aria-live="polite"></p>
-          </div>
-        </section>
-      </div>
-      <section class="panel chart-panel chart-growth" aria-labelledby="growth-title">
-        <div class="chart-heading">
-          <div><p class="chart-kicker">История · 30 дней</p><h2 id="growth-title">Динамика игроков</h2></div>
-          <div class="chart-mode" role="group" aria-label="Данные графика игроков">
-            <button type="button" data-growth-mode="delta" aria-pressed="true">Прирост</button>
-            <button type="button" data-growth-mode="players" aria-pressed="false">Всего в БД</button>
-          </div>
-        </div>
-        <div class="chart-growth-metrics">
-          <p class="chart-summary chart-net"><strong id="growth-value">—</strong><span id="growth-caption">Новых игроков за последний день со снимком</span></p>
-        </div>
-        <div class="chart-frame" id="growth-chart" role="group" aria-label="История количества игроков" aria-describedby="chart-help" tabindex="-1">
-          <svg aria-hidden="true"></svg>
-          <div class="chart-tooltip" aria-hidden="true" hidden><strong></strong><span></span></div>
-          <p class="chart-empty">Ожидаем данные…</p>
-          <p class="chart-announcement sr-only" aria-live="polite"></p>
-        </div>
-        <p class="chart-note">Один снимок в день в 23:00 МСК. При сбое повторяем через 5 минут. Новые игроки — разница между двумя соседними дневными снимками; если одного из них нет, значение не показывается.</p>
-      </section>
-      <p class="sr-only" id="chart-help">Наведите курсор, коснитесь графика или используйте клавиши со стрелками, чтобы узнать точное значение.</p>
+      <div id="overview-content"></div>
     </section>
     <section class="dashboard-page" data-page="players" aria-labelledby="players-title" $players_hidden>
       <div class="intro">
         <h1 id="players-title" tabindex="-1">Игроки</h1>
         <p>Онлайн, AFK, белый список и данные последних проверок.</p>
       </div>
-      <div class="player-stats">
-        <section class="panel metrics" aria-label="Число игроков">
-          <article class="metric">
-            <h2>На серверах</h2><strong id="online-total">…</strong>
-            <p id="online-detail">Онлайн и AFK</p>
-          </article>
-          <article class="metric">
-            <h2>Белый список</h2><strong id="trusted">…</strong>
-            <p id="trusted-detail">Аккаунтов на проекте</p>
-          </article>
-        </section>
-        <section class="panel archive" aria-labelledby="archive-title">
-          <h2 id="archive-title">Записи в базе</h2>
-          <dl class="archive-totals">
-            <div><dt>Игроки</dt><dd id="stored-players">…</dd></div>
-            <div><dt>Убийства</dt><dd id="stored-kills">…</dd></div>
-          </dl>
-        </section>
-      </div>
-      <section class="panel activity" aria-labelledby="activity-title">
-        <div class="panel-head">
-          <div><h2 id="activity-title">Игроки на серверах</h2><p id="updated">Ожидаем данные</p></div>
-        </div>
-        <div class="table-tools">
-          <input id="search" type="search" placeholder="Имя или SteamID" aria-label="Поиск игроков" autocapitalize="off" spellcheck="false">
-        </div>
-        <p id="whitelist-message" class="setting-message whitelist-message body-6" role="status" hidden></p>
-        <div class="table-scroll" id="activity-table" tabindex="0" role="region" aria-label="Таблица мониторинга">
-          <table class="roster" role="table">
-            <thead role="rowgroup"><tr role="row">
-              <th scope="col">Имя</th><th scope="col">K/D</th><th scope="col">Часы за год</th>
-              <th scope="col">SteamID</th><th scope="col">Белый список</th><th scope="col">Провайдер</th><th scope="col">Страна</th>
-            </tr></thead>
-            <tbody id="rows" role="rowgroup"></tbody>
-          </table>
-        </div>
-        <div id="roster-loading" class="roster-loading" role="status" aria-label="Загружаем данные">
-          <span></span><span></span><span></span>
-        </div>
-        <p id="empty" class="table-empty" hidden>Загружаем данные…</p>
-        <div class="table-footer" id="roster-footer" hidden>
-          <span id="visible-count"></span>
-          <span>Сессия по RustApp · чч:мм:сс</span>
-          <span>K/D за 24 ч по собранной боевой ленте</span>
-        </div>
-      </section>
+      <div id="players-content"></div>
     </section>
     <section class="dashboard-page" data-page="decisions" aria-labelledby="decisions-title" $decisions_hidden>
       <div class="intro">
         <h1 id="decisions-title" tabindex="-1">Решения модерации</h1>
         <p>Основания блокировок, результаты проверок и вердикты.</p>
       </div>
-      <section class="panel activity" aria-labelledby="decision-list-title">
-        <div class="panel-head">
-          <h2 id="decision-list-title">Последние решения</h2>
-          <span id="decision-count" class="decision-count caption-2" hidden></span>
-        </div>
-        <div class="table-tools">
-          <input class="dashboard-search" id="decision-search" type="search" placeholder="SteamID" aria-label="Поиск решений по SteamID" autocapitalize="off" spellcheck="false">
-        </div>
-        <div class="table-scroll" tabindex="0" role="region" aria-label="Таблица решений модерации">
-          <table role="table">
-            <thead role="rowgroup"><tr role="row">
-              <th scope="col">SteamID</th><th scope="col">Правило и основание</th><th scope="col">Статус</th><th scope="col">Срабатывание</th>
-            </tr></thead>
-            <tbody id="decision-rows" role="rowgroup"></tbody>
-          </table>
-        </div>
-        <p id="decision-empty" class="table-empty">Ожидаем данные…</p>
-      </section>
+      <div id="decisions-content"></div>
     </section>
     <section class="dashboard-page" data-page="rules" aria-labelledby="rules-title" $rules_hidden>
       <div class="intro">
@@ -239,40 +99,10 @@
     <section class="dashboard-page" data-page="telegram" aria-labelledby="telegram-title" $telegram_hidden>
       <div class="intro">
         <h1 id="telegram-title" tabindex="-1">Подписчики Telegram</h1>
-        <p>Аккаунты и группы, получающие уведомления об автобанах.</p>
+        <p>Аккаунты и группы, получающие уведомления об автобанах и сбоях RustApp.</p>
       </div>
-      <section class="panel activity" aria-labelledby="subscriptions-title">
-        <div class="panel-head">
-          <div><h2 id="subscriptions-title">Активные подписки</h2><p id="telegram-total" hidden></p></div>
-        </div>
-        <div class="table-tools">
-          <input class="dashboard-search" id="telegram-search" type="search" placeholder="Имя, @username или номер" aria-label="Поиск подписчиков" autocapitalize="off" spellcheck="false">
-        </div>
-        <ul id="telegram-list" class="telegram-list"></ul>
-        <p id="telegram-empty" class="table-empty">Ожидаем данные…</p>
-      </section>
+      <div id="telegram-content"></div>
     </section>
   </main>
-  <dialog id="decision-card" aria-labelledby="decision-title">
-    <div class="panel-head">
-      <h2 id="decision-title">Решение модерации</h2>
-      <form method="dialog"><button class="refresh" type="submit">Закрыть</button></form>
-    </div>
-    <div id="decision-evidence"></div>
-    <form id="decision-review" hidden>
-      <h3>Вердикт модератора</h3>
-      <label for="verdict">Результат проверки</label>
-      <select id="verdict" required>
-        <option value="">Выбрать результат</option>
-        <option value="confirmed_cheating">Чит подтверждён</option>
-        <option value="false_positive">Ложное срабатывание</option>
-        <option value="inconclusive">Недостаточно доказательств</option>
-      </select>
-      <label for="verdict-note">Комментарий</label>
-      <textarea id="verdict-note" maxlength="2000" rows="3"></textarea>
-      <button id="save-verdict" class="refresh" type="submit">Сохранить вердикт</button>
-    </form>
-    <p id="decision-message" role="status"></p>
-  </dialog>
 </body>
 </html>
