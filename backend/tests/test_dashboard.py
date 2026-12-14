@@ -1,4 +1,5 @@
 import os
+import re
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
@@ -330,7 +331,17 @@ async def test_dashboard_is_local_and_assets_are_served():
         assert (await client.get("/dashboard-assets/rustapp.ico")).content.startswith(
             b"\x00\x00\x01\x00"
         )
-        assert (await client.get("/dashboard-assets/dashboard.js")).status_code == 200
+        assert 'type="module" src="/dashboard-assets/dashboard.js"' in page.text
+        assert '/dashboard-assets/glass.css' in page.text
+        bundle = await client.get("/dashboard-assets/dashboard.js")
+        assert bundle.status_code == 200
+        chunks = set(re.findall(r"chunk-[a-zA-Z0-9_-]+\.js", bundle.text))
+        assert "chunk-react.js" in chunks
+        for name in chunks:
+            assert (await client.get(f"/dashboard-assets/{name}")).status_code == 200
+        assert (await client.get("/dashboard-assets/glass.css")).status_code == 200
+        assert (await client.get("/dashboard-assets/chunk-missing.js")).status_code == 404
+        assert (await client.get("/dashboard-assets/main.tsx")).status_code == 404
         assert (await client.get("/dashboard-assets/charts.js")).status_code == 200
         assert (await client.get("/dashboard-assets/dashboard.css")).status_code == 200
         external = await client.get("/api/dashboard", headers={"Host": "other.example"})

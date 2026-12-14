@@ -91,7 +91,8 @@ docker compose -f compose.yaml up -d --no-deps --force-recreate telegram
 
 ## Структура репозитория
 
-- [`backend/app/`](backend/app/) — FastAPI, клиенты RustApp и Telegram, воркеры, правила модерации и статические файлы панели (HTML, CSS и JavaScript).
+- [`backend/app/`](backend/app/) — FastAPI, клиенты RustApp и Telegram, воркеры, правила модерации и серверная разметка панели, стили и SVG-графики.
+- [`backend/frontend/`](backend/frontend/) — React 19, TypeScript, Vite, Tailwind CSS 4 и [Liquid Glass](https://liquidglass.onemorethink.dev/) (MIT, установлен через shadcn).
 - [`backend/migrations/`](backend/migrations/) — схема PostgreSQL и миграции Alembic.
 - [`backend/tests/`](backend/tests/) — тесты логики и интеграции с PostgreSQL.
 - [`deploy/`](deploy/) и [`compose.yaml`](compose.yaml) — конфигурация хостинга и контейнеры. [`compose.override.yaml`](compose.override.yaml) переключает API на dev-образ при запуске Compose без `-f`.
@@ -99,13 +100,19 @@ docker compose -f compose.yaml up -d --no-deps --force-recreate telegram
 
 ## Проверка изменений
 
-Для работы без Docker нужны Python 3.12 и `uv`. Из корня репозитория:
+Docker сам собирает панель на отдельном этапе Node.js. В конечный образ попадают только собранные файлы; устанавливать Node.js на VPS не требуется. После изменения фронтенда пересоберите образ `api` и обновите `api` и `public-api`. Пути страниц и `/dashboard-assets/` остаются прежними. На устройствах без WebGL2 вместо переключателя и ползунка Liquid Glass используются стандартные элементы браузера.
+
+Для работы без Docker нужны Python 3.12, `uv`, Node.js 22.12+ и npm. Соберите панель перед запуском FastAPI и тестов. Из корня репозитория:
 
 ```sh
 cd backend
+npm --prefix frontend ci
+npm --prefix frontend run build
 uv sync --locked
 uv run ruff check .
 uv run pytest
 ```
+
+Vite записывает файлы в `backend/app/static/dashboard/dist/` (в Git не входят). При разработке можно запустить `npm --prefix frontend run watch` из `backend/` и открыть панель через FastAPI: API и поток SSE доступны с того же адреса.
 
 Для интеграционных тестов укажите `MODERATION_TEST_DB_URL` на **отдельную тестовую PostgreSQL** с применёнными миграциями (`uv run alembic upgrade head` использует настройки `APP_DB_*`). Без `MODERATION_TEST_DB_URL` тесты, которым нужна база, пропускаются. `.env`, секреты и локальные исследовательские выгрузки не входят в Git.
