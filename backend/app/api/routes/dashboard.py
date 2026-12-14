@@ -48,7 +48,8 @@ HEADERS = {
     "Cache-Control": "no-store",
     "Content-Security-Policy": (
         "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
-        "img-src 'self' " + " ".join(f"https://{host}" for host in STEAM_AVATAR_HOSTS)
+        "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: "
+        + " ".join(f"https://{host}" for host in STEAM_AVATAR_HOSTS)
     ),
     "X-Content-Type-Options": "nosniff",
 }
@@ -124,9 +125,17 @@ def page(request: Request) -> HTMLResponse:
 
 @router.get("/dashboard-assets/{name}", include_in_schema=False)
 async def asset(name: str) -> FileResponse:
+    if name in {"dashboard.js", "glass.css"} or (
+        name.startswith("chunk-") and name.endswith(".js")
+    ):
+        built = ASSETS / "dist" / name
+        if not built.is_file():
+            if name.startswith("chunk-"):
+                raise HTTPException(status_code=404)
+            raise HTTPException(status_code=503, detail="Соберите панель: npm run build в frontend")
+        return FileResponse(built, headers=HEADERS)
     if name not in {
         "dashboard.css",
-        "dashboard.js",
         "charts.js",
         "rustapp-logo.js",
         "logo-shaders.js",

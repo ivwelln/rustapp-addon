@@ -10,7 +10,12 @@ export default defineConfig({
     emptyOutDir: true,
     rollupOptions: {
       input: 'src/main.tsx',
-      output: { entryFileNames: 'dashboard.js', assetFileNames: 'glass.[ext]', inlineDynamicImports: true },
+      output: {
+        entryFileNames: 'dashboard.js',
+        assetFileNames: 'glass.[ext]',
+        chunkFileNames: 'chunk-[name].js',
+        manualChunks: { react: ['react', 'react-dom/client'] },
+      },
     },
   },
 })
