@@ -279,7 +279,12 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
         assert not path.endswith("/session-history")
         requests.append(path)
         if req.method == "PUT":
-            body = json.loads(req.content)["bans"][0]
+            assert path == f"/players/{sid}/ban"
+            payload = json.loads(req.content)
+            assert set(payload) == {"bans", "override_broadcast"}
+            assert payload["override_broadcast"] is True
+            (body,) = payload["bans"]
+            assert "override_broadcast" not in body
             submitted.append(body)
             bans.append(
                 {

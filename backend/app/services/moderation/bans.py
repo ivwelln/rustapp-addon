@@ -635,7 +635,7 @@ async def deliver(
                 pattern,
                 reason,
             )
-            await client.put_player_ban(sid, {"bans": [body], "override_broadcast": False})
+            await client.put_player_ban(sid, {"bans": [body], "override_broadcast": True})
     except (PlayerNotOnline, RustAppRequestNotSent):
         async with sessions.begin() as db:
             claimed = await db.get(Decision, key, with_for_update=True)
