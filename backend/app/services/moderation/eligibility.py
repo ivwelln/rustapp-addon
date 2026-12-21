@@ -81,6 +81,12 @@ async def ban_kd_blocker(
         check["http_status"] = exc.status_code
         outcome = "combat_unavailable"
     else:
+        if pattern == "P15" and kills != evidence["total"]:
+            return {
+                **check,
+                "outcome": "combat_unavailable",
+                "diagnostic": "Число убийств изменилось после расчёта P15",
+            }
         if kills > deaths:
             return None
         check.update(combat_kills=kills, combat_deaths=deaths)

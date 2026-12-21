@@ -24,6 +24,8 @@ EVIDENCE_FIELDS = (
     "session_started_at",
     "head_victims",
     "distant_victims",
+    "repeated_kills",
+    "repeated_victims",
     "variant",
     "network",
 )
@@ -42,6 +44,7 @@ RULE_FIELDS = (
     "report_minutes",
     "session_minutes",
     "whitelisted_minutes",
+    "repeated_victims",
 )
 
 

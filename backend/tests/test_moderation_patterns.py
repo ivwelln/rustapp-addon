@@ -5,8 +5,8 @@ import pytest
 
 from app.clients.rustapp.exceptions import RustAppResponseError
 from app.clients.rustapp.moderation import Profile, parse_cheat_report, parse_kill
-from app.models import CollectionJob
-from app.services.moderation import kill_feed
+from app.models import CollectionJob, Decision
+from app.services.moderation import eligibility, kill_feed
 from app.services.moderation.evaluate import KILL_PATTERNS, current_match, evaluate, outcome
 from app.services.moderation.facts import MINUTE, Ban, CheatReport, Facts, Kill, Patterns, Session
 from app.services.moderation.kill_feed import PAGE_LIMIT, update_coverage
@@ -258,8 +258,10 @@ def test_private_profile_location_has_two_independent_variants():
 )
 def test_all_kill_patterns_use_recognized_ranged_weapons(weapon):
     kills = tuple(
-        kill.model_copy(update={"weapon": weapon, "distinct_head_hits_only": 3})
-        for kill in hits()
+        kill.model_copy(
+            update={"weapon": weapon, "head_hits_only": 3, "distinct_head_hits_only": 3}
+        )
+        for kill in hits(10)
     )
     reports = tuple(
         CheatReport(id=kill.id, at=kill.created_at + 1000, author=kill.victim, reason="чит")
@@ -306,3 +308,96 @@ async def test_ban_kd_excludes_melee_kills_without_removing_pvp_deaths(monkeypat
     assert result == (1, 1)
     with pytest.raises(RustAppResponseError, match="не содержит убийств"):
         await kill_feed.pvp_counts(None, 1, 163, SID, START, START, expected_kills={1, 2})
+
+
+def research_hits(count: int = 10) -> tuple[Kill, ...]:
+    return tuple(
+        kill.model_copy(update={"distinct_head_hits_only": 2 if i < 2 else 0})
+        for i, kill in enumerate(hits(count))
+    )
+
+
+@pytest.mark.parametrize("code", ["P14", "P15", "P16"])
+def test_research_pattern_can_autoban_independently(code):
+    rules = Patterns.model_validate(
+        {pattern: {"action": "off"} for pattern in Patterns.model_fields if pattern != code}
+    )
+    result = evaluate(replace(example(), kills=research_hits()), rules, entry=False)
+    assert set(result) == {code}
+    assert outcome(result) == (code, "ban")
+    assert current_match(code, result[code], rules)
+    assert not evaluate(replace(example(), kills=research_hits()), rules, entry=True)
+
+
+def test_research_patterns_require_distinct_victims_and_hits():
+    ctx = replace(example(), kills=research_hits())
+    rules = Patterns()
+    for field, value in [
+        ("victim", "same"),
+        ("distinct_head_hits_only", 1),
+        ("head_hits_only", 0),
+        ("head", False),
+        ("weapon", "hatchet"),
+        ("created_at", START - 1),
+    ]:
+        kills = tuple(kill.model_copy(update={field: value}) for kill in ctx.kills)
+        assert {"P14", "P15", "P16"}.isdisjoint(
+            evaluate(replace(ctx, kills=kills), rules, entry=False)
+        )
+
+
+def test_p15_requires_coverage_minimum_sample_and_ratio():
+    ctx = replace(example(), kills=research_hits())
+    rules = Patterns()
+    assert "P15" in evaluate(ctx, rules, entry=False)
+    for invalid in (
+        replace(ctx, kill_feed_covered_from=None),
+        replace(ctx, kill_feed_covered_from=START + 101),
+        replace(ctx, kills=research_hits(9)),
+        replace(ctx, kills=research_hits(14)),  # 2/14 is less than 15%.
+        replace(ctx, kills=(ctx.kills[0],) * 10),  # Duplicate events are not a sample.
+    ):
+        assert "P15" not in evaluate(invalid, rules, entry=False)
+
+
+def test_p16_requires_distance_for_repeated_victims():
+    ctx = replace(example(), kills=research_hits())
+    kills = (ctx.kills[0].model_copy(update={"distance": 49.9}), *ctx.kills[1:])
+    assert "P14" in evaluate(replace(ctx, kills=kills), Patterns(), entry=False)
+    assert "P16" not in evaluate(replace(ctx, kills=kills), Patterns(), entry=False)
+
+
+def test_research_rule_respects_session_and_action():
+    ctx = replace(example(), kills=research_hits())
+    rules = Patterns.model_validate({"P14": {"action": "off"}, "P15": {"action": "review"}})
+    result = evaluate(ctx, rules, entry=False)
+    assert "P14" not in result
+    assert outcome({"P15": result["P15"]}) == ("P15", "review")
+    old_session = replace(ctx, session_started_at=START + 2000)
+    assert {"P14", "P15", "P16"}.isdisjoint(evaluate(old_session, Patterns(), entry=False))
+
+
+async def test_p15_preban_verification_rejects_changed_denominator(monkeypatch):
+    ctx = replace(example(), kills=research_hits())
+    match = evaluate(ctx, Patterns(), entry=False)["P15"]
+    decision = Decision(
+        project_id=1,
+        server_id=163,
+        steam_id=SID,
+        connected_at=START,
+        joined_at=START + 100,
+    )
+
+    async def counts(*args, **kwargs):
+        assert kwargs["expected_kills"] == {kill.id for kill in ctx.kills}
+        return 11, 1
+
+    monkeypatch.setattr(eligibility, "pvp_counts", counts)
+    blocker = await eligibility.ban_kd_blocker(None, decision, "P15", match)
+    assert blocker["outcome"] == "combat_unavailable"
+
+    async def unchanged(*args, **kwargs):
+        return 10, 1
+
+    monkeypatch.setattr(eligibility, "pvp_counts", unchanged)
+    assert await eligibility.ban_kd_blocker(None, decision, "P15", match) is None
