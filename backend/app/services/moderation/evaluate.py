@@ -10,15 +10,21 @@ from app.services.moderation.patterns import (
     rapid_kills,
     recent_registration_match,
     repeated_head_hits,
+    research_headshots,
     steam_registration_match,
     victim_reports,
 )
 from app.services.moderation.weapons import is_ranged_weapon
 
-KILL_PATTERNS = frozenset({"P03", "P05", "P06", "P07", "P09", "P10", "P11", "P12", "P13"})
+KILL_PATTERNS = frozenset(
+    {"P03", "P05", "P06", "P07", "P09", "P10", "P11", "P12", "P13", "P14", "P15", "P16"}
+)
 
 # Priority only resolves ties. Every combat rule and P04 may act on its own.
-PRIORITY = ("P02", "P06", "P05", "P03", "P07", "P04", "P09", "P10", "P11", "P12", "P13", "P01")
+PRIORITY = (
+    "P02", "P06", "P05", "P03", "P07", "P04", "P09", "P10",
+    "P11", "P12", "P13", "P14", "P15", "P16", "P01",
+)
 
 
 def has_ranged_evidence(code: str, match: dict) -> bool:
@@ -64,6 +70,9 @@ def evaluate(facts: Facts, rules: Patterns, *, entry: bool) -> dict:
             "P11": victim_reports.evaluate(facts, rules.P11),
             "P12": rapid_kills.evaluate(facts, rules.P12),
             "P13": private_profile_location.evaluate(facts, rules.P13),
+            "P14": research_headshots.evaluate_series(facts, rules.P14),
+            "P15": research_headshots.evaluate_ratio(facts, rules.P15),
+            "P16": research_headshots.evaluate_distance(facts, rules.P16),
         }
     results = {}
     for code, evidence in candidates.items():
@@ -113,6 +122,12 @@ def describe(code: str, match: dict, *, reference_ban_id: int | None = None) -> 
             f"{data['heads']} из {data['total']} убийств в голову с {config['meters']:g} м "
             f"за {config['minutes']} мин{report_note}"
         )
+    if code == "P15":
+        return (
+            f"{data['repeated_kills']} из {data['total']} убийств за {config['minutes']} мин "
+            f"с повторными попаданиями только в голову "
+            f"({data['repeated_kills'] / data['total']:.1%})"
+        )
     count = len({kill["victim"] for kill in data["kills"]})
     if code == "P03":
         return (
@@ -148,6 +163,16 @@ def describe(code: str, match: dict, *, reference_ban_id: int | None = None) -> 
         return (
             f"{count} разных жертв за {config['minutes']} мин. В голову: {data['head_victims']}. "
             f"С {config['meters']:g} м: {data['distant_victims']}"
+        )
+    if code == "P14":
+        return (
+            f"{count} разных жертв за {config['minutes']} мин. "
+            f"По каждой минимум {config['hits']} раздельных попадания только в голову"
+        )
+    if code == "P16":
+        return (
+            f"{count} разных жертв в голову с {config['meters']:g} м за {config['minutes']} мин. "
+            f"У {data['repeated_victims']} жертв повторные попадания только в голову"
         )
     if code == "P13":
         location = ", ".join(data["network"])

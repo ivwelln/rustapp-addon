@@ -31,6 +31,8 @@ interface Detail extends Decision {
       session_started_at?: number
       head_victims?: number
       distant_victims?: number
+      repeated_kills?: number
+      repeated_victims?: number
       network?: string[]
       variant?: 'whitelisted_victim' | 'distinct_victims'
       signed_at?: number
@@ -171,7 +173,8 @@ function Evidence({ record }: { record: Detail }) {
                 ['Дистанция от, м', settings.meters],
                 ['Попаданий на жертву', settings.hits],
                 ['Минимум убийств', settings.kills],
-                ['Порог попаданий в голову, %', settings.percent],
+                [rule.code === 'P15' ? 'Порог повторных попаданий, %' : 'Порог попаданий в голову, %', settings.percent],
+                ['Минимум жертв с повторными попаданиями', settings.repeated_victims],
                 ['Возраст профиля, мин', settings.age_minutes],
                 ['Допуск даты Steam, с', settings.tolerance_seconds],
                 ['Срок после бана, календарных месяцев', settings.months],
@@ -195,8 +198,10 @@ function Evidence({ record }: { record: Detail }) {
                 ['Начало полного окна', evidence.window_start && evidenceDate(evidence.window_start)],
                 [
                   'Убийства в голову',
-                  evidence.total != null ? `${evidence.heads} из ${evidence.total}` : null,
+                  evidence.heads != null && evidence.total != null ? `${evidence.heads} из ${evidence.total}` : null,
                 ],
+                ['Убийства с повторными попаданиями только в голову', evidence.repeated_kills != null ? `${evidence.repeated_kills} из ${evidence.total}` : null],
+                ['Жертвы с повторными попаданиями', evidence.repeated_victims],
                 ['Исходные баны', evidence.prior_bans?.map((id) => `№${id}`).join(', ')],
                 ['Закрытый Steam без даты', evidence.private_without_date ? 'Да' : null],
               ]}
@@ -212,7 +217,7 @@ function Evidence({ record }: { record: Detail }) {
                   const distance = kill.distance == null ? '' : ` · ${number.format(kill.distance)} м`
                   const head = kill.head ? ' · В голову' : ''
                   const hitCount =
-                    rule.code === 'P10' ? kill.distinct_head_hits_only : kill.head_hits_only
+                    ['P10', 'P14', 'P15', 'P16'].includes(rule.code) ? kill.distinct_head_hits_only : kill.head_hits_only
                   const hits = hitCount ? ` · Попаданий в голову ${hitCount}` : ''
                   return (
                     <li

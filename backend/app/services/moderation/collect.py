@@ -391,6 +391,9 @@ async def collect(
                 rules.P11,
                 rules.P12,
                 rules.P13,
+                rules.P14,
+                rules.P15,
+                rules.P16,
             )
         )
         * MINUTE

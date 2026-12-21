@@ -89,6 +89,31 @@ class PrivateProfileKills(EarlyKills):
     city: str = "Tambov"
 
 
+class RepeatedHeadshotSeries(Rule):
+    minutes: int = Field(default=10, gt=0)
+    victims: int = Field(default=2, ge=2)
+    hits: int = Field(default=2, ge=2)
+
+
+class RepeatedHeadshotRatio(RepeatedHeadshotSeries):
+    minutes: int = Field(default=30, gt=0)
+    kills: int = Field(default=10, ge=2)
+    percent: int = Field(default=15, ge=1, le=100)
+
+
+class LongRangeHeadshotSeries(RepeatedHeadshotSeries):
+    minutes: int = Field(default=30, gt=0)
+    victims: int = Field(default=3, ge=3)
+    meters: float = Field(default=50, ge=0)
+    repeated_victims: int = Field(default=2, ge=2)
+
+    @model_validator(mode="after")
+    def validate_victims(self):
+        if self.repeated_victims > self.victims:
+            raise ValueError("repeated_victims must not exceed victims")
+        return self
+
+
 class Patterns(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     P01: Registration = Registration()
@@ -103,6 +128,9 @@ class Patterns(BaseModel):
     P11: VictimReports = VictimReports()
     P12: RapidKills = RapidKills()
     P13: PrivateProfileKills = PrivateProfileKills()
+    P14: RepeatedHeadshotSeries = RepeatedHeadshotSeries()
+    P15: RepeatedHeadshotRatio = RepeatedHeadshotRatio()
+    P16: LongRangeHeadshotSeries = LongRangeHeadshotSeries()
 
 
 class Kill(BaseModel):
