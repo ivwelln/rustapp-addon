@@ -20,6 +20,7 @@ from app.crud.moderation_control import (
 from app.crud.projects import project_player_growth
 from app.models import Decision, RustAppRequest
 from app.services.dashboard.decisions import decision_details
+from app.services.moderation.kd_alerts import request_action
 from app.services.moderation.subscriptions import handle_subscription
 
 logger = logging.getLogger(__name__)
@@ -187,7 +188,7 @@ async def recent_decisions(db: AsyncSession, project: int, kind: str) -> View:
     if kind == "bans":
         query = query.where(Decision.state == "confirmed", Decision.external_id.is_not(None))
     rows = (await db.scalars(query.order_by(Decision.id.desc()).limit(RECENT_LIMIT))).all()
-    heading = "Последние выданные автобаны" if kind == "bans" else "Последние решения модерации"
+    heading = "Последние выданные баны" if kind == "bans" else "Последние решения модерации"
     keyboard = [
         [button(
             f"№{row.id} · {row.primary_pattern} · {STATES.get(row.state, row.state)}",
@@ -308,6 +309,10 @@ async def route_update(
         message_id, action = message.get("message_id"), callback.get("data")
         if type(message_id) is not int or message_id <= 0 or not isinstance(action, str):
             return Reply(query_id=query_id, alert="Эта кнопка устарела. Откройте /menu.")
+        kd = re.fullmatch(r"kd:(ban|allow):([1-9][0-9]{0,18})", action)
+        if kd and int(kd[2]) <= 2**63 - 1:
+            text = await request_action(db, project, actor, message_id, int(kd[2]), kd[1])
+            return Reply(query_id=query_id, alert=text)
         view = await action_view(db, project, action)
         if view is None:
             return Reply(query_id=query_id, alert="Эта кнопка устарела. Откройте /menu.")

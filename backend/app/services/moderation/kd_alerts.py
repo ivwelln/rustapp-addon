@@ -44,6 +44,14 @@ def clock(at: int) -> str:
     return datetime.fromtimestamp(at / 1000, UTC).strftime("%d.%m %H:%M")
 
 
+def steam_ban(value: object) -> str:
+    if isinstance(value, dict):
+        value = value.get("count", value.get("exists"))
+    if isinstance(value, bool):
+        return "да" if value else "нет"
+    return str(value) if type(value) is int else "—"
+
+
 def format_card(
     session: Session,
     at: int,
@@ -60,12 +68,14 @@ def format_card(
     player = details.get("player", {})
     network = player.get("ip_details") or {}
     steam = player.get("steam_data") or {}
-    seconds = (details.get("entity") or {}).get("seconds_connected")
+    entity = details.get("entity")
+    seconds = entity.get("seconds_connected") if isinstance(entity, dict) else None
     sid = session.steam_id
     team = player.get("team")
+    members = details.get("team")
     names = {
         m.get("steam_id"): clean(m.get("steam_name"), 32)
-        for m in details.get("team") or []
+        for m in (members if isinstance(members, list) else [])
         if isinstance(m, dict) and is_player(m.get("steam_id"))
     }
     teammates = "—"
@@ -78,6 +88,8 @@ def format_card(
     ]
     count = reports.get("total", len(reasons) if "results" in reports else "—")
     k, d = len(kills), len(deaths)
+    hours = steam.get("rust_hours_total")
+    rust = f"{hours:g} ч" if type(hours) in (float, int) and hours >= 0 else "—"
     played = duration(project_ms // 1000 if project_ms is not None else None)
     lines = [
         f"🔔 K/D {k / max(1, d):.2f} · {k} убийств / {d} смертей",
@@ -88,7 +100,7 @@ def format_card(
         f"SteamID: {sid}",
         f"Провайдер: {clean(network.get('provider'))}",
         f"Город: {clean(network.get('city'))} · {clean(network.get('country_code'))}",
-        f"В игре на проекте за год: {played}",
+        f"Rust в Steam: {rust} · на проекте за год: {played}",
         f"На сервере сейчас: {duration(seconds)}",
         f"Тиммейты: {teammates}",
         f"Проверки: {payload('checks').get('total', '—')}",
@@ -103,7 +115,7 @@ def format_card(
         lines.append(
             "Steam: "
             + ", ".join(
-                f"{title}: {clean(str(flags.get(key, '—')), 12)}"
+                f"{title}: {steam_ban(flags.get(key))}"
                 for key, title in (
                     ("vac_ban", "VAC"),
                     ("game_ban", "игровые"),
@@ -268,3 +280,26 @@ async def send_next_card(
                 raise
             await unsubscribe(db, notice.chat_id)
         return True
+
+
+async def request_action(
+    db: AsyncSession, project: int, actor: int, message: int, key: int, action: str
+) -> str:
+    # Never accept a SteamID from Telegram. /stop cascades to the owner's cards.
+    card = await db.scalar(
+        select(Notice)
+        .where(
+            Notice.id == key,
+            Notice.project_id == project,
+            Notice.chat_id == actor,
+            Notice.message_id == message,
+            Notice.created_at > now_ms() - DAY,
+        )
+        .with_for_update()
+    )
+    if card is None:
+        return "Эта карточка недоступна или устарела."
+    if card.action or card.reply:
+        return "Действие уже принято, дождитесь результата."
+    card.action = action
+    return "Проверяем действующие баны в RustApp. Результат придёт сообщением."

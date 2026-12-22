@@ -21,6 +21,9 @@ KILL_PATTERNS = frozenset(
     {"P03", "P05", "P06", "P07", "P09", "P10", "P11", "P12", "P13", "P14", "P15", "P16", "P17"}
 )
 
+MANUAL_KD = "KD"
+KD_COMMENT = "Заблокирован по оповещению"
+
 # Priority only resolves ties. Every combat rule and P04 may act on its own.
 PRIORITY = (
     "P02", "P06", "P05", "P03", "P07", "P04", "P09", "P10",
@@ -108,6 +111,8 @@ def outcome(matches: dict) -> tuple[str, str]:
 
 
 def describe(code: str, match: dict, *, reference_ban_id: int | None = None) -> str:
+    if code == MANUAL_KD:
+        return KD_COMMENT
     data = match["evidence"]
     config = match["settings"]
     reports = data.get("reports", [])

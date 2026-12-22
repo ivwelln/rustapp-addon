@@ -1,5 +1,5 @@
 from app.models import Decision
-from app.services.moderation.evaluate import PRIORITY, describe
+from app.services.moderation.evaluate import MANUAL_KD, PRIORITY, describe
 
 KILL_FIELDS = (
     "id",
@@ -80,7 +80,7 @@ def decision_summary(decision: Decision) -> dict:
 
 def decision_details(decision: Decision, *, public: bool = False) -> dict:
     rules = []
-    for code in PRIORITY:
+    for code in (*PRIORITY, MANUAL_KD):
         if code not in decision.matches:
             continue
         match = decision.matches[code]

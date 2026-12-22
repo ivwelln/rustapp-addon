@@ -68,6 +68,10 @@ async def test_kd_private_delivery_dedup_and_contents(store):
                 "player": {
                     "steam_name": "Стрелок",
                     "team": [SID, MATE],
+                    "steam_data": {
+                        "rust_hours_total": 143,
+                        "ban_data": {"vac_ban": {"count": 2}, "community_ban": False},
+                    },
                     "ip": "192.0.2.1",
                     "ip_details": {"provider": "ISP", "city": "Город"},
                 },
@@ -121,6 +125,8 @@ async def test_kd_private_delivery_dedup_and_contents(store):
             MATE,
             "ISP",
             "Город",
+            "143 ч",
+            "VAC: 2",
             "12 мин",
             "02 мин",
             "Проверки: 2",
@@ -139,3 +145,153 @@ async def test_kd_private_delivery_dedup_and_contents(store):
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(telegram)) as http:
         assert await send_next_card(sessions, http, SecretStr("test"))
         assert not await send_next_card(sessions, http, SecretStr("test"))
+
+
+@pytest.mark.parametrize(
+    "case", ["ban", "allow", "active_ban", "active_allow", "timeout", "bad_history", "reject"]
+)
+async def test_manual_actions(store, case):
+    from app.clients.rustapp.client import RustAppClient, create_rustapp_http_client
+    from app.core.config import Settings, TelegramSettings
+    from app.crud.moderation import set_manual_whitelist
+    from app.crud.moderation_control import set_autoban
+    from app.crud.players import whitelisted
+    from app.models import Decision, ReferenceBan
+    from app.services.moderation.bans import reconcile
+    from app.services.moderation.kd_actions import process_card_action
+    from app.services.moderation.notifications import send_next_notification
+    from app.services.moderation.telegram_menu import route_update
+
+    sessions, project, chat = store
+    cfg = Settings(rustapp_access_token="test", rustapp_project_id=project, _secrets_dir=None)
+    settings = TelegramSettings(rustapp_project_id=project, _secrets_dir=None)
+    now = now_ms()
+    async with sessions.begin() as db:
+        await set_autoban(db, project, False)
+        card = Notice(
+            project_id=project,
+            server_id=163,
+            steam_id=SID,
+            connected_at=now - 120000,
+            created_at=now,
+            chat_id=chat,
+            card="alert",
+            message_id=44,
+        )
+        db.add(card)
+        await db.flush()
+        key = card.id
+        if case in ("ban", "timeout"):
+            await set_manual_whitelist(db, project, SID, True)
+
+    async def click(action, actor=chat, msg=44):
+        async with sessions.begin() as db:
+            reply = await route_update(
+                db,
+                {
+                    "callback_query": {
+                        "id": "test",
+                        "message": {"chat": {"id": actor, "type": "private"}, "message_id": msg},
+                        "from": {"id": actor, "is_bot": False},
+                        "data": f"kd:{action}:{key}",
+                    }
+                },
+                "bot",
+                settings,
+            )
+            return reply.alert
+
+    assert "недоступна" in await click("ban", actor=chat + 1)
+    assert "недоступна" in await click("ban", msg=45)
+    action = "allow" if "allow" in case else "ban"
+    assert "Проверяем" in await click(action)
+    assert "уже принято" in await click("ban")
+    sent = []
+
+    def rust(request):
+        if request.url.path == "/ban/browse":
+            assert request.url.params["steam_id"] == SID
+            rows = []
+            if case.startswith("active"):
+                rows = [dict(id=20, steam_id=SID, project_id=project, computed_is_active=True)]
+            if case == "bad_history":
+                rows = [dict(id=20, steam_id=MATE, project_id=project, computed_is_active=False)]
+            return httpx2.Response(200, json={"results": rows, "page": 0, "limit": 50})
+        if request.url.path.endswith("/details"):
+            return httpx2.Response(
+                200,
+                json={
+                    "player": dict(
+                        project_id=project,
+                        steam_id=SID,
+                        created_at=now - 200000,
+                        ip="192.0.2.1",
+                        team=[MATE],
+                        last_no_license=False,
+                    )
+                },
+            )
+        assert request.method == "PUT" and request.url.path == f"/players/{SID}/ban"
+        payload = json.loads(request.content)
+        assert payload["override_broadcast"] is True
+        body = payload["bans"][0]
+        assert body["reason"] == "Чит" and body["comment"].endswith(" | Заблокирован по оповещению")
+        assert body["steam_id"] == SID and body["ban_ip"] == "192.0.2.1"
+        sent.append(body)
+        if case == "timeout":
+            raise httpx2.ReadTimeout("timeout")
+        return httpx2.Response(403 if case == "reject" else 200, json={})
+
+    replies = []
+
+    def telegram(request):
+        replies.append(json.loads(request.content)["text"])
+        return httpx2.Response(200, json={"ok": True, "result": {"message_id": 32}})
+
+    token = SecretStr("test")
+    async with (
+        create_rustapp_http_client(cfg, transport=httpx2.MockTransport(rust)) as http,
+        httpx2.AsyncClient(transport=httpx2.MockTransport(telegram)) as tg,
+    ):
+        client = RustAppClient(http)
+        await process_card_action(sessions, client, project, 163)
+        assert await send_next_card(sessions, tg, token)
+        async with sessions() as db:
+            assert await whitelisted(db, project, SID) == (case in ("ban", "timeout", "allow"))
+        if case.startswith("active") or case == "bad_history":
+            assert not sent
+            assert ("уже заблокирован" if case.startswith("active") else "Не удалось") in replies[
+                -1
+            ]
+            return
+        if case == "allow":
+            assert "добавлен" in replies[-1]
+            await click("allow")
+            await process_card_action(sessions, client, project, 163)
+            assert await send_next_card(sessions, tg, token)
+            assert "уже в белом" in replies[-1] and not sent
+            return
+        if case == "reject":
+            assert "не принял" in replies[-1]
+            return
+        await click("ban")
+        await process_card_action(sessions, client, project, 163)
+        assert len(sent) == 1
+        async with sessions.begin() as db:
+            row = await db.scalar(select(Decision).where(Decision.project_id == project))
+            assert row.primary_pattern == "KD" and row.state == "sending"
+            db.add(
+                ReferenceBan(
+                    project_id=project,
+                    ban_id=555,
+                    steam_id=SID,
+                    at=now,
+                    pirated=True,
+                    eligible=True,
+                    payload={**sent[0], "computed_is_active": True, "id": 555},
+                )
+            )
+            await reconcile(db, client, project, 163, cached_only=True)
+            assert row.state == "confirmed"
+        assert await send_next_notification(sessions, tg, token)
+        assert "по оповещению" in replies[-1] and "Подтверждён RustApp" in replies[-1]
