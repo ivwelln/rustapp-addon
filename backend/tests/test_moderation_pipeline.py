@@ -157,6 +157,7 @@ async def test_unknown_afk_player_gets_only_targeted_profile_and_bounded_retry()
         "p04_no_kd",
         "p04_after_combat_kd_blocker",
         "p13_whitelisted_victim",
+        "p17_bow",
     ],
 )
 async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
@@ -207,6 +208,8 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
         )
         for event_number in range(1, 5 if outcome in {"p09_kd_losing", "p09_melee_tools"} else 4)
     ]
+    if outcome == "p17_bow":
+        feed = [{**feed[0], "weapon": "bow.hunting", "distance": 50.1, "kill_bone": "chest"}]
     if outcome == "p09_melee_tools":
         for i, item in enumerate(feed):
             item["weapon"] = "stone.pickaxe" if i == 0 else "hatchet"
@@ -468,6 +471,15 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
                 async with sessions.begin() as db:
                     job = await db.get(CollectionJob, (project, sid), with_for_update=True)
                     await collect(db, client, job, settings)
+            if outcome == "p17_bow":
+                before_delivery = True
+                requests.clear()
+                with pytest.raises(RustAppTimeoutError):
+                    await deliver(sessions, client, project, settings)
+                assert f"/players/{sid}/kill-feed" in requests
+                assert len(submitted) == 1 and ":P17 |" in submitted[0]["comment"]
+                assert "50.1 м" in submitted[0]["comment"]
+                return
             if outcome == "p09_melee_tools":
                 await deliver(sessions, client, project, settings)
                 async with sessions() as db:
