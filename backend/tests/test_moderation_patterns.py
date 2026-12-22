@@ -273,7 +273,7 @@ def test_all_kill_patterns_use_recognized_ranged_weapons(weapon):
     )
     rules = Patterns()
     matches = evaluate(facts, rules, entry=False)
-    assert set(matches) == KILL_PATTERNS
+    assert set(matches) == KILL_PATTERNS - {"P17"}
     assert all(current_match(code, match, rules) for code, match in matches.items())
     for melee in ("hatchet", "stone.pickaxe", "spear.wooden", "rifle.unknown", "pistol.water", ""):
         melee_kills = tuple(kill.model_copy(update={"weapon": melee}) for kill in kills)
@@ -401,3 +401,21 @@ async def test_p15_preban_verification_rejects_changed_denominator(monkeypatch):
 
     monkeypatch.setattr(eligibility, "pvp_counts", unchanged)
     assert await eligibility.ban_kd_blocker(None, decision, "P15", match) is None
+
+
+@pytest.mark.parametrize('weapon', ['bow.hunting', 'bow.compound'])
+def test_p17_single_bow_kill_strict_distance_and_current_session(weapon):
+    kill = hits(1)[0].model_copy(update={'weapon': weapon, 'distance': 50.01, 'head': False})
+    ctx = replace(example(), kills=(kill,), reports=())
+    rules = Patterns()
+    result = evaluate(ctx, rules, entry=False)
+    assert 'P17' in KILL_PATTERNS and outcome(result) == ('P17', 'ban')
+    assert current_match('P17', result['P17'], rules)
+    assert not evaluate(replace(ctx, session_started_at=kill.created_at + 1), rules, entry=False)
+    assert not evaluate(ctx, Patterns.model_validate({'P17': {'action': 'off'}}), entry=False)
+    for change in ({'distance': 50}, {'distance': None}, {'distance': 49.99},
+                   {'weapon': 'crossbow'}, {'weapon': 'rifle.ak'}, {'weapon': 'hatchet'}):
+        other = kill.model_copy(update=change)
+        assert not evaluate(replace(ctx, kills=(other,)), rules, entry=False)
+        result['P17']['evidence']['kills'] = [other.model_dump()]
+        assert not current_match('P17', result['P17'], rules)

@@ -1,5 +1,6 @@
 from app.services.moderation.facts import Facts, Patterns
 from app.services.moderation.patterns import (
+    bow_kill,
     first_hour_kills,
     headshot_kill_ratio,
     headshot_pair,
@@ -17,13 +18,13 @@ from app.services.moderation.patterns import (
 from app.services.moderation.weapons import is_ranged_weapon
 
 KILL_PATTERNS = frozenset(
-    {"P03", "P05", "P06", "P07", "P09", "P10", "P11", "P12", "P13", "P14", "P15", "P16"}
+    {"P03", "P05", "P06", "P07", "P09", "P10", "P11", "P12", "P13", "P14", "P15", "P16", "P17"}
 )
 
 # Priority only resolves ties. Every combat rule and P04 may act on its own.
 PRIORITY = (
     "P02", "P06", "P05", "P03", "P07", "P04", "P09", "P10",
-    "P11", "P12", "P13", "P14", "P15", "P16", "P01",
+    "P11", "P12", "P13", "P14", "P15", "P16", "P17", "P01",
 )
 
 
@@ -42,6 +43,10 @@ def current_match(code: str, match: dict, rules: Patterns) -> bool:
     return (
         match["settings"] == getattr(rules, code).model_dump()
         and has_ranged_evidence(code, match)
+        and (code != "P17" or all(
+            bow_kill.qualifies(kill.get("weapon"), kill.get("distance"), rules.P17.meters)
+            for kill in evidence["kills"]
+        ))
         and (code not in {"P06", "P07"} or bool(evidence.get("reports")))
         and (code != "P07" or "window_start" in evidence)
     )
@@ -73,6 +78,7 @@ def evaluate(facts: Facts, rules: Patterns, *, entry: bool) -> dict:
             "P14": research_headshots.evaluate_series(facts, rules.P14),
             "P15": research_headshots.evaluate_ratio(facts, rules.P15),
             "P16": research_headshots.evaluate_distance(facts, rules.P16),
+            "P17": bow_kill.evaluate(facts, rules.P17),
         }
     results = {}
     for code, evidence in candidates.items():
@@ -169,6 +175,9 @@ def describe(code: str, match: dict, *, reference_ban_id: int | None = None) -> 
             f"{count} разных жертв за {config['minutes']} мин. "
             f"По каждой минимум {config['hits']} раздельных попадания только в голову"
         )
+    if code == "P17":
+        kill = data["kills"][0]
+        return f"Убийство из лука ({kill['weapon']}) с дистанции {kill['distance']} м"
     if code == "P16":
         return (
             f"{count} разных жертв в голову с {config['meters']:g} м за {config['minutes']} мин. "
