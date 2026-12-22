@@ -123,7 +123,7 @@ async def set_bot_commands(http: httpx2.AsyncClient, token: SecretStr) -> None:
         http, token, "setMyCommands",
         commands=[
             {"command": "menu", "description": "Меню модерации"},
-            {"command": "start", "description": "Подписаться на автобаны"},
+            {"command": "start", "description": "Подписаться на уведомления"},
             {"command": "stop", "description": "Отписаться от уведомлений"},
         ],
     )
