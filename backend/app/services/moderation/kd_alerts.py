@@ -1,0 +1,305 @@
+"""Private K/D cards, built from already collected data, never from callback input."""
+
+from datetime import UTC, datetime
+
+import httpx2
+from pydantic import SecretStr
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.clients.rustapp.moderation import is_player
+from app.clients.telegram import TelegramError, send_message
+from app.crud.moderation import now_ms
+from app.models import (
+    CombatDeath,
+    CombatKill,
+    PlayerData,
+    PlayerPlaytime,
+    ReferenceBan,
+    TelegramSubscription,
+)
+from app.models.moderation import TelegramKDNotice as Notice
+from app.services.moderation.facts import Session
+from app.services.moderation.subscriptions import unsubscribe
+from app.services.moderation.weapons import RANGED_WEAPONS
+from app.services.research.playtime import DAY
+
+
+def high_kd(kills: int, deaths: int) -> bool:
+    return kills > 5 * max(1, deaths)
+
+
+def clean(value: object, limit: int = 60) -> str:
+    return (" ".join(value.split())[:limit] if isinstance(value, str) else "") or "—"
+
+
+def duration(seconds: object) -> str:
+    if type(seconds) is not int or seconds < 0:
+        return "—"
+    return f"{seconds // 3600} ч {seconds // 60 % 60:02} мин {seconds % 60:02} с"
+
+
+def clock(at: int) -> str:
+    return datetime.fromtimestamp(at / 1000, UTC).strftime("%d.%m %H:%M")
+
+
+def steam_ban(value: object) -> str:
+    if isinstance(value, dict):
+        value = value.get("count", value.get("exists"))
+    if isinstance(value, bool):
+        return "да" if value else "нет"
+    return str(value) if type(value) is int else "—"
+
+
+def format_card(
+    session: Session,
+    at: int,
+    responses: dict,
+    kills: list[dict],
+    deaths: list[tuple[int, int]],
+    bans: list[tuple[int, dict]],
+    project_ms: int | None,
+) -> str:
+    def payload(key):
+        return responses.get(key, {}).get("payload", {})
+
+    details = payload("details")
+    player = details.get("player", {})
+    network = player.get("ip_details") or {}
+    steam = player.get("steam_data") or {}
+    entity = details.get("entity")
+    seconds = entity.get("seconds_connected") if isinstance(entity, dict) else None
+    sid = session.steam_id
+    team = player.get("team")
+    members = details.get("team")
+    names = {
+        m.get("steam_id"): clean(m.get("steam_name"), 32)
+        for m in (members if isinstance(members, list) else [])
+        if isinstance(m, dict) and is_player(m.get("steam_id"))
+    }
+    teammates = "—"
+    if isinstance(team, list):
+        ids = [x for x in team if is_player(x) and x != sid]
+        teammates = ", ".join(f"{names.get(x, '')} {x}".strip() for x in ids[:8]) or "нет"
+    reports = payload("reports")
+    reasons = [
+        clean(r.get("reason"), 35) for r in reports.get("results") or [] if isinstance(r, dict)
+    ]
+    count = reports.get("total", len(reasons) if "results" in reports else "—")
+    k, d = len(kills), len(deaths)
+    hours = steam.get("rust_hours_total")
+    rust = f"{hours:g} ч" if type(hours) in (float, int) and hours >= 0 else "—"
+    played = duration(project_ms // 1000 if project_ms is not None else None)
+    lines = [
+        f"🔔 K/D {k / max(1, d):.2f} · {k} убийств / {d} смертей",
+        "За 24 ч на проекте · дальнобойные убийства",
+        f"{clock(at)} UTC · проект {session.project_id} · сервер {session.server_id}",
+        "",
+        f"👤 {clean(player.get('steam_name'))} · пиратский клиент",
+        f"SteamID: {sid}",
+        f"Провайдер: {clean(network.get('provider'))}",
+        f"Город: {clean(network.get('city'))} · {clean(network.get('country_code'))}",
+        f"Rust в Steam: {rust} · на проекте за год: {played}",
+        f"На сервере сейчас: {duration(seconds)}",
+        f"Тиммейты: {teammates}",
+        f"Проверки: {payload('checks').get('total', '—')}",
+        f"Репорты: {count}" + (" · " + ", ".join(reasons[:3]) if reasons else ""),
+        "Блокировки в базе: "
+        + (
+            ", ".join(f"№{key} {clean(ban.get('reason'), 40)}" for key, ban in bans) or "не найдены"
+        ),
+    ]
+    flags = steam.get("ban_data")
+    if isinstance(flags, dict):
+        lines.append(
+            "Steam: "
+            + ", ".join(
+                f"{title}: {steam_ban(flags.get(key))}"
+                for key, title in (
+                    ("vac_ban", "VAC"),
+                    ("game_ban", "игровые"),
+                    ("community_ban", "сообщество"),
+                )
+            )
+        )
+    lines.extend(["", "🎯 Последние убийства · UTC"])
+    for kill in kills[:5]:
+        distance = kill.get("distance")
+        meters = f" · {distance:g} м" if type(distance) in (float, int) else ""
+        lines.append(
+            f"{clock(kill['created_at'])} · {kill['victim']} · {clean(kill['weapon'])}{meters}"
+        )
+    lines.extend(["", "☠ Последние смерти · UTC" if deaths else "☠ Смертей нет"])
+    feed = {event.get("id"): event for event in payload("kill-feed").get("results", [])}
+    for key, when in deaths[:5]:
+        event = feed.get(key, {})
+        actor = event.get("initiator")
+        attacker = actor.get("steam_id") if isinstance(actor, dict) else None
+        lines.append(f"{clock(when)} · {clean(attacker)} · {clean(event.get('weapon'))}")
+    return "\n".join(lines)[:3500]
+
+
+async def queue_kd_cards(db: AsyncSession, session: Session, at: int) -> None:
+    project, sid = session.project_id, session.steam_id
+    # Lock only the subscription rows we actually need to deliver to.
+    existing = (
+        select(Notice.id)
+        .where(
+            Notice.project_id == project,
+            Notice.steam_id == sid,
+            Notice.server_id == session.server_id,
+            Notice.connected_at == session.connected_at,
+            Notice.chat_id == TelegramSubscription.chat_id,
+        )
+        .exists()
+    )
+    subscribers = select(TelegramSubscription.chat_id).where(
+        TelegramSubscription.chat_id > 0, ~existing
+    )
+    if await db.scalar(subscribers.limit(1)) is None:
+        return
+    kills = list(
+        await db.scalars(
+            select(CombatKill.facts)
+            .where(
+                CombatKill.project_id == project,
+                CombatKill.steam_id == sid,
+                CombatKill.at.between(at - DAY, at),
+                func.lower(func.btrim(CombatKill.facts["weapon"].astext)).in_(RANGED_WEAPONS),
+            )
+            .order_by(CombatKill.at.desc(), CombatKill.event_id.desc())
+        )
+    )
+    if len(kills) <= 5:
+        return
+    deaths = (
+        await db.execute(
+            select(CombatDeath.event_id, CombatDeath.at)
+            .where(
+                CombatDeath.project_id == project,
+                CombatDeath.steam_id == sid,
+                CombatDeath.at.between(at - DAY, at),
+            )
+            .order_by(CombatDeath.at.desc())
+        )
+    ).all()
+    if not high_kd(len(kills), len(deaths)):
+        return
+    bans = (
+        await db.execute(
+            select(ReferenceBan.ban_id, ReferenceBan.payload)
+            .where(
+                ReferenceBan.project_id == project,
+                ReferenceBan.steam_id == sid,
+            )
+            .order_by(ReferenceBan.at.desc())
+            .limit(3)
+        )
+    ).all()
+    responses = await db.scalar(
+        select(PlayerData.responses).where(
+            PlayerData.project_id == project, PlayerData.steam_id == sid
+        )
+    )
+    times = await db.get(PlayerPlaytime, (project, sid), populate_existing=True)
+    project_ms = times.annual_ms if times else None
+    if times and times.live_session_key == session.connected_at and times.live_ms is not None:
+        if times.annual_before == times.live_started_at and project_ms is not None:
+            project_ms += times.live_ms
+    card = format_card(session, at, responses or {}, kills, deaths, bans, project_ms)
+    chats = list(await db.scalars(subscribers.with_for_update()))
+    if chats:
+        await db.execute(
+            insert(Notice)
+            .values(
+                [
+                    dict(
+                        project_id=project,
+                        steam_id=sid,
+                        server_id=session.server_id,
+                        connected_at=session.connected_at,
+                        created_at=at,
+                        chat_id=chat,
+                        card=card,
+                    )
+                    for chat in chats
+                ]
+            )
+            .on_conflict_do_nothing()
+        )
+
+
+async def send_next_card(
+    sessions: async_sessionmaker[AsyncSession], http: httpx2.AsyncClient, token: SecretStr
+) -> bool:
+    async with sessions.begin() as db:
+        notice = await db.scalar(
+            select(Notice)
+            .where(
+                ((Notice.message_id.is_(None)) & (Notice.created_at > now_ms() - DAY))
+                | Notice.reply.is_not(None)
+            )
+            .order_by(Notice.reply.is_not(None).desc(), Notice.id)
+            .limit(1)
+            .with_for_update(skip_locked=True)
+        )
+        if not notice:
+            return False
+        try:
+            if notice.reply:
+                await send_message(
+                    http, token, notice.chat_id, f"{notice.steam_id} · {notice.reply}"
+                )
+                notice.reply = None
+            else:
+                url = f"https://rustapp.io/{notice.project_id}/players?player={notice.steam_id}"
+                notice.message_id = await send_message(
+                    http,
+                    token,
+                    notice.chat_id,
+                    notice.card,
+                    keyboard=[
+                        [{"text": "Открыть в RustApp", "url": url}],
+                        [
+                            {
+                                "text": "🚫 Заблокировать за чит",
+                                "callback_data": f"kd:ban:{notice.id}",
+                            }
+                        ],
+                        [
+                            {
+                                "text": "Добавить в белый список",
+                                "callback_data": f"kd:allow:{notice.id}",
+                            }
+                        ],
+                    ],
+                )
+        except TelegramError as exc:
+            if not exc.chat_unavailable:
+                raise
+            await unsubscribe(db, notice.chat_id)
+        return True
+
+
+async def request_action(
+    db: AsyncSession, project: int, actor: int, message: int, key: int, action: str
+) -> str:
+    # Never accept a SteamID from Telegram. /stop cascades to the owner's cards.
+    card = await db.scalar(
+        select(Notice)
+        .where(
+            Notice.id == key,
+            Notice.project_id == project,
+            Notice.chat_id == actor,
+            Notice.message_id == message,
+            Notice.created_at > now_ms() - DAY,
+        )
+        .with_for_update()
+    )
+    if card is None:
+        return "Эта карточка недоступна или устарела."
+    if card.action or card.reply:
+        return "Действие уже принято, дождитесь результата."
+    card.action = action
+    return "Проверяем действующие баны в RustApp. Результат придёт сообщением."

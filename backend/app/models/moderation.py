@@ -172,3 +172,36 @@ class TelegramRustAppAlert(Base):
     last_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     retry_seconds: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class TelegramKDNotice(Base):
+    __tablename__ = "telegram_kd_notices"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    project_id: Mapped[int]
+    server_id: Mapped[int]
+    steam_id: Mapped[str] = mapped_column(Text)
+    connected_at: Mapped[int] = mapped_column(BigInteger)
+    created_at: Mapped[int] = mapped_column(BigInteger)
+    chat_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("telegram_subscriptions.chat_id", ondelete="CASCADE")
+    )
+    card: Mapped[str] = mapped_column(Text)
+    message_id: Mapped[int | None] = mapped_column(BigInteger)
+    action: Mapped[str | None] = mapped_column(Text)
+    reply: Mapped[str | None] = mapped_column(Text)
+    __table_args__ = (
+        Index(
+            "uq_kd_session",
+            "project_id",
+            "steam_id",
+            "server_id",
+            "connected_at",
+            "chat_id",
+            unique=True,
+        ),
+        Index(
+            "ix_kd_dispatch", "id", postgresql_where=text("message_id IS NULL OR reply IS NOT NULL")
+        ),
+        Index("ix_kd_actions", "id", postgresql_where=text("action IS NOT NULL")),
+    )

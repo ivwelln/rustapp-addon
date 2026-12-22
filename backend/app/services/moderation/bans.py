@@ -34,6 +34,7 @@ from app.models import (
     TelegramBanNotification,
     TelegramSubscription,
 )
+from app.models.moderation import TelegramKDNotice
 from app.services.moderation.collect import (
     cache_profile,
     fetch_profile,
@@ -47,6 +48,7 @@ from app.services.moderation.eligibility import (
 )
 from app.services.moderation.evaluate import (
     KILL_PATTERNS,
+    MANUAL_KD,
     PRIORITY,
     current_match,
     describe,
@@ -61,6 +63,20 @@ logger = logging.getLogger(__name__)
 PROFILE_TTL_MS = 10_000
 MARKER = "rustapp-addon:"
 CHEATING_BAN_REASON = "Чит"
+
+
+def ban_request(key: int, pattern: str, sid: str, target_ip: str, reason: str) -> dict:
+    body = {
+        "steam_id": sid,
+        "ban_ip_active": True,
+        "ban_ip": target_ip,
+        "reason": CHEATING_BAN_REASON,
+        "proofs": [],
+        "server_ids": [],
+        "comment": f"{MARKER}{key}:{pattern} | {reason}",
+        "destroy_buildings": False,
+    }
+    return {"bans": [body], "override_broadcast": True}
 
 
 async def usable_ban(db: AsyncSession, project: int, ban: dict) -> bool:
@@ -577,17 +593,7 @@ async def deliver(
         if not await verify_ban_hours(db, client, row, live):
             return
         row.ban_ip = target_ip
-        marker = f"{MARKER}{key}:{pattern}"
-        body = {
-            "steam_id": sid,
-            "ban_ip_active": True,
-            "ban_ip": target_ip,
-            "reason": CHEATING_BAN_REASON,
-            "proofs": [],
-            "server_ids": [],
-            "comment": f"{marker} | {reason}",
-            "destroy_buildings": False,
-        }
+        body = ban_request(key, pattern, sid, target_ip, reason)
     # Commit the claim before sending so ambiguous PUTs stay available for reconciliation.
     async with sessions.begin() as db:
         if not await claim_ban(db, project, key, pattern, target_ip):
@@ -635,7 +641,7 @@ async def deliver(
                 pattern,
                 reason,
             )
-            await client.put_player_ban(sid, {"bans": [body], "override_broadcast": True})
+            await client.put_player_ban(sid, body)
     except (PlayerNotOnline, RustAppRequestNotSent):
         async with sessions.begin() as db:
             claimed = await db.get(Decision, key, with_for_update=True)
@@ -726,7 +732,16 @@ async def reconcile(
             row.matches[row.primary_pattern],
             reference_ban_id=row.reference_ban_id,
         )
+        notice = None
+        if row.primary_pattern == MANUAL_KD:
+            notice_id = row.matches[MANUAL_KD]["evidence"]["notice_id"]
+            notice = await db.get(TelegramKDNotice, notice_id, with_for_update=True)
+            if notice:
+                # The confirmed notification below supersedes any queued progress update.
+                notice.reply = None
         if row.ban_ip is not None and not covers_requested_ban(ban, row.ban_ip):
+            if notice:
+                notice.reply = f"Параметры бана №{row.external_id} не совпали. Проверьте RustApp."
             row.state = "failed"
             logger.error(
                 "Параметры бана в RustApp расходятся с запросом | бан=%s "

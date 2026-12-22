@@ -11,8 +11,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.clients.telegram import TelegramError, send_message
 from app.models import Decision, PlayerData, TelegramBanNotification, TelegramSubscription
 from app.models.moderation import TelegramRustAppAlert
+from app.services.dashboard.decisions import reason
 from app.services.moderation.bans import CHEATING_BAN_REASON
-from app.services.moderation.evaluate import describe
+from app.services.moderation.evaluate import MANUAL_KD
 from app.services.moderation.subscriptions import unsubscribe
 
 logger = logging.getLogger(__name__)
@@ -21,19 +22,24 @@ logger = logging.getLogger(__name__)
 def format_ban_message(decision: Decision, player_name: str | None) -> str:
     name = " ".join((player_name or "").split())[:100] or "Имя неизвестно"
     pattern = decision.primary_pattern
-    evidence = describe(
-        pattern, decision.matches[pattern], reference_ban_id=decision.reference_ban_id
-    )
+    manual = pattern == MANUAL_KD
+    client = "" if manual else " · пиратский клиент"
+    title = "Блокировка по оповещению K/D" if manual else "Автоматическая блокировка"
+    # A previous bot image may not yet understand a new detector's evidence.
+    evidence = reason(decision)
+    if not evidence:
+        logger.warning("Telegram: нет описания правила %s | решение=%s", pattern, decision.id)
+        evidence = "Подробности решения доступны в панели модерации."
     return (
-        "🚫 <b>Автоматическая блокировка</b>\n\n"
+        f"🚫 <b>{title}</b>\n\n"
         "👤 <b>Игрок</b>\n"
-        f"{escape(name, quote=False)} · пиратский клиент\n"
+        f"{escape(name, quote=False)}{client}\n"
         f"SteamID <code>{escape(decision.steam_id, quote=False)}</code>\n"
         f"Проект {decision.project_id} · сервер наблюдения {decision.server_id}\n\n"
         "⚠️ <b>Причина бана</b>\n"
         f"{CHEATING_BAN_REASON} · правило <code>{escape(pattern, quote=False)}</code>\n"
         f"<blockquote>{escape(evidence[:500], quote=False)}</blockquote>\n\n"
-        "⚖️ <b>Вердикт детектора</b>\n"
+        "⚖️ <b>Вердикт модерации</b>\n"
         "Бессрочный бан на всех серверах проекта\n"
         "✅ Подтверждён RustApp\n\n"
         f"Бан <code>#{decision.external_id}</code> · решение <code>#{decision.id}</code>"

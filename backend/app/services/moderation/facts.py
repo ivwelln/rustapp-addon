@@ -43,6 +43,11 @@ class Distance(Series):
     meters: float = Field(default=50, ge=0)
 
 
+class BowKill(Rule):
+    meters: float = Field(default=50, ge=0)
+    minutes: int = Field(default=30, gt=0)
+
+
 class HeadHits(Series):
     version: int = Field(default=3, ge=1)
     hits: int = Field(default=2, ge=1)
@@ -131,6 +136,7 @@ class Patterns(BaseModel):
     P14: RepeatedHeadshotSeries = RepeatedHeadshotSeries()
     P15: RepeatedHeadshotRatio = RepeatedHeadshotRatio()
     P16: LongRangeHeadshotSeries = LongRangeHeadshotSeries()
+    P17: BowKill = BowKill()
 
 
 class Kill(BaseModel):

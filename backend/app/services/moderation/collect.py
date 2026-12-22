@@ -28,6 +28,7 @@ from app.models import (
 from app.services.moderation.eligibility import annual_ms, cached_project_ms
 from app.services.moderation.evaluate import evaluate
 from app.services.moderation.facts import MINUTE, Facts, Kill, Session
+from app.services.moderation.kd_alerts import queue_kd_cards
 from app.services.moderation.kill_feed import PAGE_LIMIT, update_coverage
 from app.services.moderation.patterns.private_profile_location import matches_network
 from app.services.moderation.playtime import (
@@ -394,6 +395,7 @@ async def collect(
                 rules.P14,
                 rules.P15,
                 rules.P16,
+                rules.P17,
             )
         )
         * MINUTE
@@ -495,3 +497,6 @@ async def collect(
         ", ".join(sorted(matches)) or "нет",
     )
     await save_decision(db, current, matches, rules)
+    # The archived feed trigger indexes deaths on flush, including this poll.
+    await db.flush()
+    await queue_kd_cards(db, current, now)

@@ -23,6 +23,7 @@ from app.services.moderation.afk_profile import claim_afk_profile, load_afk_prof
 from app.services.moderation.bans import deliver, reconcile, sync_bans
 from app.services.moderation.collect import collect
 from app.services.moderation.eligibility import hours_proof_is_current
+from app.services.moderation.kd_actions import process_card_action
 
 logger = logging.getLogger(__name__)
 BAN_SYNC_SECONDS = 5 * 60
@@ -42,6 +43,7 @@ async def run() -> None:
     async with (
         open_database_sessions(DatabaseSettings()) as sessions,
         create_rustapp_http_client(config, request_log=sessions) as http,
+        create_rustapp_http_client(config, request_log=sessions) as manual_http,
     ):
         client = RustAppClient(http)
         loop = asyncio.get_running_loop()
@@ -105,6 +107,9 @@ async def run() -> None:
                         )
 
         http.event_hooks["request"][:0] = [pace, skip_inactive_request]
+        # Manual decisions share pacing and rate limits, not the automated online-only gate.
+        manual_http.event_hooks["request"].insert(0, pace)
+        manual_client = RustAppClient(manual_http)
         sync_due = 0.0
         reconcile_due = 0.0
         afk_due = 0.0
@@ -114,6 +119,8 @@ async def run() -> None:
             job_key = None
             finished = False
             try:
+                if await process_card_action(sessions, manual_client, project, settings.server_id):
+                    sync_due = 0.0
                 sync_project = loop.time() >= sync_due
                 if loop.time() >= reconcile_due:
                     reconcile_due = loop.time() + BAN_RECONCILE_SECONDS
