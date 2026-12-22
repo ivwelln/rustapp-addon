@@ -7,6 +7,7 @@ from uuid import uuid4
 import httpx2
 import pytest
 from pydantic import SecretStr
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.config import TelegramSettings
@@ -91,15 +92,20 @@ async def test_menu_handles_commands_and_callbacks_against_postgresql(monkeypatc
             eligibility={"outcome": "eligible", "project_ms": 1000},
         )
 
+    request_ids = []
     try:
         async with sessions.begin() as db:
             issued = make_decision(project, "confirmed", 0)
             pending = make_decision(project, "pending", 1)
             other = make_decision(project + 1, "confirmed", 2)
             db.add_all([issued, pending, other])
-            for seconds in (1, 30, 61, 1800, 4000, 86_500):
-                db.add(RustAppRequest(requested_at=now - timedelta(seconds=seconds)))
+            samples = [
+                RustAppRequest(requested_at=now - timedelta(seconds=seconds))
+                for seconds in (1, 30, 61, 1800, 4000, 86_500)
+            ]
+            db.add_all(samples)
             await db.flush()
+            request_ids = [sample.id for sample in samples]
             issued_id, pending_id, other_id = issued.id, pending.id, other.id
         updates = iter(enumerate([
             message("/menu"),
@@ -182,6 +188,9 @@ async def test_menu_handles_commands_and_callbacks_against_postgresql(monkeypatc
             assert await player_poll_seconds(db, project) == 10
             assert await player_poll_seconds(db, project + 1) == 150
     finally:
+        # Request statistics are installation-wide, unlike the project-scoped fixtures.
+        async with sessions.begin() as db:
+            await db.execute(delete(RustAppRequest).where(RustAppRequest.id.in_(request_ids)))
         await engine.dispose()
 
 
