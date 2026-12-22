@@ -11,8 +11,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.clients.telegram import TelegramError, send_message
 from app.models import Decision, PlayerData, TelegramBanNotification, TelegramSubscription
 from app.models.moderation import TelegramRustAppAlert
+from app.services.dashboard.decisions import reason
 from app.services.moderation.bans import CHEATING_BAN_REASON
-from app.services.moderation.evaluate import describe
 from app.services.moderation.subscriptions import unsubscribe
 
 logger = logging.getLogger(__name__)
@@ -21,9 +21,11 @@ logger = logging.getLogger(__name__)
 def format_ban_message(decision: Decision, player_name: str | None) -> str:
     name = " ".join((player_name or "").split())[:100] or "Имя неизвестно"
     pattern = decision.primary_pattern
-    evidence = describe(
-        pattern, decision.matches[pattern], reference_ban_id=decision.reference_ban_id
-    )
+    # A previous bot image may not yet understand a new detector's evidence.
+    evidence = reason(decision)
+    if not evidence:
+        logger.warning("Telegram: нет описания правила %s | решение=%s", pattern, decision.id)
+        evidence = "Подробности решения доступны в панели модерации."
     return (
         "🚫 <b>Автоматическая блокировка</b>\n\n"
         "👤 <b>Игрок</b>\n"

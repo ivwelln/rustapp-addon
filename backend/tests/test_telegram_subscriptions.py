@@ -131,3 +131,16 @@ async def test_bot_registers_chat_from_telegram_and_stops_on_command():
         async with sessions.begin() as db:
             await unsubscribe(db, chat_id)
         await engine.dispose()
+
+
+def test_notification_supports_newer_or_incomplete_rule_evidence():
+    from app.models import Decision
+    from app.services.moderation.notifications import format_ban_message
+
+    for pattern in ("P99", "P17"):
+        row = Decision(
+            id=111, steam_id="76561198000000000", project_id=1, server_id=163,
+            external_id=34, primary_pattern=pattern, matches={pattern: {"at": 123}},
+        )
+        text = format_ban_message(row, "Игрок")
+        assert pattern in text and "#111" in text and "в панели" in text
