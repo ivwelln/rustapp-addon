@@ -1,5 +1,6 @@
 from app.services.moderation.facts import Facts, Patterns
 from app.services.moderation.patterns import (
+    autoregistration,
     bow_kill,
     first_hour_kills,
     headshot_kill_ratio,
@@ -24,9 +25,9 @@ KILL_PATTERNS = frozenset(
 MANUAL_KD = "KD"
 KD_COMMENT = "Заблокирован по оповещению"
 
-# Priority only resolves ties. Every combat rule and P04 may act on its own.
+# Prefer the specific registration window over a less specific P01/P02 match.
 PRIORITY = (
-    "P02", "P06", "P05", "P03", "P07", "P04", "P09", "P10",
+    "P18", "P02", "P06", "P05", "P03", "P07", "P04", "P09", "P10",
     "P11", "P12", "P13", "P14", "P15", "P16", "P17", "P01",
 )
 
@@ -46,6 +47,7 @@ def current_match(code: str, match: dict, rules: Patterns) -> bool:
     return (
         match["settings"] == getattr(rules, code).model_dump()
         and has_ranged_evidence(code, match)
+        and (code != "P18" or autoregistration.matches(evidence.get("signed_at")))
         and (code != "P17" or all(
             bow_kill.qualifies(kill.get("weapon"), kill.get("distance"), rules.P17.meters)
             for kill in evidence["kills"]
@@ -59,8 +61,11 @@ def evaluate(facts: Facts, rules: Patterns, *, entry: bool) -> dict:
     if facts.session.is_license is not False:
         return {}
     if entry:
-        registration = steam_registration_match.evaluate(facts, rules.P01)
+        registration = (
+            steam_registration_match.evaluate(facts, rules.P01) if facts.first_join else None
+        )
         candidates = {
+            "P18": autoregistration.evaluate(facts),
             "P01": registration,
             "P02": recent_registration_match.evaluate(registration, rules.P02)
             if rules.P01.action != "off"
@@ -117,6 +122,8 @@ def describe(code: str, match: dict, *, reference_ban_id: int | None = None) -> 
     config = match["settings"]
     reports = data.get("reports", [])
     report_note = f". Репортов за чит: {len(reports)}" if reports else ""
+    if code == "P18":
+        return autoregistration.describe(data["signed_at"])
     if code == "P02":
         prior = next(
             (ban for ban in data["bans"] if ban["id"] == reference_ban_id), data["bans"][0]

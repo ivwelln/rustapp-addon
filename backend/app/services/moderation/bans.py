@@ -103,7 +103,7 @@ async def usable_ban(db: AsyncSession, project: int, ban: dict) -> bool:
         decision = await db.scalar(query.where(Decision.external_id == ban["id"]))
     return decision is None or (
         decision.verdict != "false_positive"
-        and decision.primary_pattern not in {"P01", "P02"}
+        and decision.primary_pattern not in {"P01", "P02", "P18"}
         and has_ranged_evidence(
             decision.primary_pattern, decision.matches.get(decision.primary_pattern, {})
         )
@@ -467,6 +467,9 @@ async def deliver(
             for code in codes:
                 if code not in allowed or code == "P01":
                     continue
+                if code == "P18" and profile.signed_at != allowed[code]["evidence"]["signed_at"]:
+                    blockers.append("profile_changed")
+                    continue
                 if code == "P11":
                     if live.started_at != allowed[code]["evidence"].get("session_started_at"):
                         blockers.append("session_changed")
@@ -586,6 +589,9 @@ async def deliver(
                 cancel_ban(row, "session_changed")
                 return
             live = refreshed
+        if pattern == "P18" and profile.signed_at != allowed[pattern]["evidence"]["signed_at"]:
+            cancel_ban(row, "profile_changed")
+            return
         if pattern == "P13" and (
             not profile.private_without_date
             or not matches_network(profile.network, settings.patterns.P13)

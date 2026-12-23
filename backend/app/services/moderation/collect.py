@@ -474,7 +474,8 @@ async def collect(
         network=profile.network,
         whitelisted_online_kills=protected_kills,
     )
-    matches = evaluate(facts, rules, entry=True) if first_join else {}
+    # P18 also applies on reconnects and when Steam data appears after the initial poll.
+    matches = evaluate(facts, rules, entry=True)
     covered_from = job.kill_feed_covered_from
     if covered_from is not None:
         covered_from = max(covered_from, lower)
