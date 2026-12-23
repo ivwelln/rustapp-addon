@@ -75,11 +75,14 @@ export function TelegramAccess({ local }: { local: boolean }) {
     const next = new Set(rights)
     if (checked) {
       next.add(code)
-      if (code === 'ban' || code === 'whitelist') next.add('cards')
+      if (['ban', 'whitelist', 'screenshots'].includes(code)) next.add('cards')
       if (code === 'ban') next.add('notifications')
     } else {
       next.delete(code)
-      if (code === 'cards') next.delete('whitelist')
+      if (code === 'cards') {
+        next.delete('whitelist')
+        next.delete('screenshots')
+      }
       if (code === 'cards' || code === 'notifications') next.delete('ban')
     }
     setRights([...next])
