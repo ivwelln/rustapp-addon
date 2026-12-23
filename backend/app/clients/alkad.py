@@ -86,21 +86,26 @@ def history(payload: object, sid: str, host: str) -> list[tuple[datetime, httpx2
     return [(taken, url) for url, taken in unique.items()]
 
 
-async def download(http: httpx2.AsyncClient, taken: datetime, url: httpx2.URL) -> Screenshot | None:
+async def download(
+    http: httpx2.AsyncClient, taken: datetime, url: httpx2.URL, deadline: float
+) -> Screenshot | None:
     # Construct a fresh request: no panel Authorization header, cookies or redirects to a CDN.
     try:
-        response = await http.send(httpx2.Request("GET", url), stream=True, follow_redirects=False)
-        try:
-            raw = await bounded(response, MAX_IMAGE_BYTES)
-        finally:
-            await response.aclose()
+        async with asyncio.timeout_at(deadline):
+            response = await http.send(
+                httpx2.Request("GET", url), stream=True, follow_redirects=False
+            )
+            try:
+                raw = await bounded(response, MAX_IMAGE_BYTES)
+            finally:
+                await response.aclose()
         if raw.startswith(b"\xff\xd8\xff"):
             return Screenshot(taken, "image/jpeg", raw)
         if raw.startswith(b"\x89PNG\r\n\x1a\n"):
             return Screenshot(taken, "image/png", raw)
         if raw.startswith(b"RIFF") and raw[8:12] == b"WEBP":
             return Screenshot(taken, "image/webp", raw)
-    except (httpx2.HTTPError, httpx2.InvalidURL, ValueError):
+    except (httpx2.HTTPError, httpx2.InvalidURL, ValueError, TimeoutError):
         pass
     logger.warning("ALKAD: изображение пропущено")
     return None
@@ -192,8 +197,9 @@ class Alkad:
             return self.cache[sid]
         # One short-lived entry for consecutive recipients of the same card.
         self.cache.clear()
+        deadline = loop.time() + FETCH_SECONDS
         try:
-            async with asyncio.timeout(FETCH_SECONDS):
+            async with asyncio.timeout_at(deadline):
                 headers = (
                     self.token.headers()
                     if isinstance(self.token, PanelSession)
@@ -210,7 +216,10 @@ class Alkad:
                     if isinstance(self.token, PanelSession):
                         self.token = self.token.rotated(response)
                 links = history(payload, sid, self.host)
-                images = await asyncio.gather(*(download(self.http, at, url) for at, url in links))
+            # A single slow download must not discard the rest of the album.
+            images = await asyncio.gather(
+                *(download(self.http, at, url, deadline) for at, url in links)
+            )
         except httpx2.HTTPStatusError as exc:
             status = exc.response.status_code
             retry = exc.response.headers.get("retry-after", "")

@@ -1,3 +1,4 @@
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -222,3 +223,26 @@ async def test_default_tirify_origin_is_exact_and_receives_no_session():
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
         api = Alkad.configured(http, cfg)
         assert len(await api.screenshots(SID)) == 1
+
+
+async def test_one_slow_download_does_not_discard_finished_images(monkeypatch):
+    monkeypatch.setattr("app.clients.alkad.FETCH_SECONDS", 0.1)
+    cancelled = asyncio.Event()
+
+    async def respond(request):
+        if request.method == "POST":
+            return batch([item("first", 1), item("slow", 2), item("last", 3)])
+        if request.url.path == "/slow":
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+        return httpx2.Response(200, content=b"\xff\xd8\xff" + request.url.path.encode())
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
+        api = Alkad.configured(http, settings())
+        async with asyncio.timeout(2):
+            result = await api.screenshots(SID)
+        assert cancelled.is_set()
+        assert [x.content[3:] for x in result] == [b"/first", b"/last"]
+        assert api.cooldown == 0
