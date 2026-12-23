@@ -68,4 +68,4 @@ class TelegramSettings(BaseSettings):
     moderation_server_id: int = Field(default=163, gt=0)
     alkad_access_token: SecretStr | None = None
     alkad_server_uuid: UUID | None = None
-    alkad_image_host: str = "panel.alkad.org"
+    alkad_image_host: str = "tirify-gateway-player-game-telemetry-prod-apps-k3s.tirify.com"

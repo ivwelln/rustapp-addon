@@ -196,3 +196,29 @@ async def test_incomplete_or_extra_panel_cookies_are_rejected():
             "pterodactyl_session=a; XSRF-TOKEN=b; remember_web_abc=123",
         ):
             assert Alkad.configured(http, settings(cookie)) is None
+
+
+async def test_default_tirify_origin_is_exact_and_receives_no_session():
+    host = "tirify-gateway-player-game-telemetry-prod-apps-k3s.tirify.com"
+
+    def respond(request):
+        if request.method == "POST":
+            assert "cookie" in request.headers
+            return batch(
+                [
+                    {**item("capture"), "url": f"https://{origin}/shot"}
+                    for origin in (host, "other.tirify.com", host + ".example.org")
+                ]
+            )
+        assert request.url.host == host
+        assert not {"cookie", "x-xsrf-token", "authorization"}.intersection(request.headers)
+        return httpx2.Response(200, content=b"\xff\xd8\xffimage")
+
+    cfg = TelegramSettings(
+        _secrets_dir=None,
+        alkad_server_uuid=SERVER,
+        alkad_access_token="pterodactyl_session=test\nXSRF-TOKEN=abc",
+    )
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
+        api = Alkad.configured(http, cfg)
+        assert len(await api.screenshots(SID)) == 1

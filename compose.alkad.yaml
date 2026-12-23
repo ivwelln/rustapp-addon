@@ -4,7 +4,7 @@ services:
     environment:
       APP_MODERATION_SERVER_ID: ${APP_MODERATION_SERVER_ID:-163}
       APP_ALKAD_SERVER_UUID: ${APP_ALKAD_SERVER_UUID:?Set the ALKAD server UUID}
-      APP_ALKAD_IMAGE_HOST: ${APP_ALKAD_IMAGE_HOST:-panel.alkad.org}
+      APP_ALKAD_IMAGE_HOST:
     secrets:
       - app_alkad_access_token
 
