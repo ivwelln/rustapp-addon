@@ -9,13 +9,14 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.clients.rustapp.retry_after import parse_retry_after
+from app.crud.telegram_access import authorized
 from app.models.moderation import TelegramRustAppAlert, TelegramSubscription
 
 logger = logging.getLogger(__name__)
 
 
 def safe_endpoint(request: httpx2.Request) -> str:
-    # Subscribers include public groups. Never forward URLs, identifiers or raw errors.
+    # Never forward URLs, identifiers or raw errors.
     path = request.url.path
     player = re.fullmatch(r"/players/[^/]+/([a-z-]+)", path)
     if player:
@@ -38,6 +39,7 @@ async def queue_alert(
     problem: str,
     retry_after: str | None = None,
 ) -> None:
+    project = int(request.headers["project-id"])
     alert = TelegramRustAppAlert
     seconds = parse_retry_after(retry_after)
     retry = ceil(seconds) if seconds is not None and seconds < 2**63 else None
@@ -54,14 +56,14 @@ async def queue_alert(
         ],
         select(
             TelegramSubscription.chat_id,
-            literal(int(request.headers["project-id"])),
+            literal(project),
             literal(safe_endpoint(request)),
             literal(problem),
             literal(1),
             func.now(),
             func.now(),
             literal(retry, type_=alert.retry_seconds.type),
-        ),
+        ).where(authorized(project, TelegramSubscription.chat_id, "errors")),
     )
     # Use an independent transaction: the failed request may roll back its own job.
     try:

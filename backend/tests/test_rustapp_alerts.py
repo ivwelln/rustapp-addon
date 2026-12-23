@@ -19,7 +19,7 @@ from app.services.moderation.subscriptions import unsubscribe
 
 
 @pytest.mark.skipif(not os.getenv("MODERATION_TEST_DB_URL"), reason="Требуется тестовая PostgreSQL")
-async def test_alert_delivery_deduplicates_and_redacts_rustapp_errors():
+async def test_alert_delivery_deduplicates_and_redacts_rustapp_errors(authorize):
     engine = create_async_engine(os.environ["MODERATION_TEST_DB_URL"])
     sessions = async_sessionmaker(engine)
     chat = uuid4().int % (2**40) + 1
@@ -71,6 +71,7 @@ async def test_alert_delivery_deduplicates_and_redacts_rustapp_errors():
 
     try:
         async with sessions.begin() as db:
+            await authorize(db, project, chat, ["errors"])
             db.add(TelegramSubscription(chat_id=chat))
         async with (
             create_rustapp_http_client(

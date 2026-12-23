@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.clients.telegram import TelegramError, send_message
+from app.crud.telegram_access import authorized
 from app.models import Decision, PlayerData, TelegramBanNotification, TelegramSubscription
 from app.models.moderation import TelegramRustAppAlert
 from app.services.dashboard.decisions import reason
@@ -72,6 +73,7 @@ async def send_next_notification(
             )
             .where(
                 TelegramBanNotification.message_id.is_(None),
+                authorized(Decision.project_id, TelegramSubscription.chat_id, "notifications"),
             )
             .order_by(TelegramBanNotification.decision_id, TelegramBanNotification.chat_id)
             .limit(1)
@@ -121,7 +123,10 @@ async def send_next_alert(
         alert = await db.scalar(
             select(TelegramRustAppAlert)
             .join(TelegramSubscription)
-            .where(TelegramRustAppAlert.occurrences > 0, TelegramRustAppAlert.due_at <= func.now())
+            .where(
+                TelegramRustAppAlert.occurrences > 0, TelegramRustAppAlert.due_at <= func.now(),
+                authorized(TelegramRustAppAlert.project_id, TelegramSubscription.chat_id, "errors"),
+            )
             .order_by(TelegramRustAppAlert.due_at, TelegramRustAppAlert.last_at)
             .limit(1)
             .with_for_update(skip_locked=True)

@@ -3,7 +3,7 @@
 import logging
 from ipaddress import ip_address
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.clients.rustapp.client import RustAppClient
@@ -16,7 +16,9 @@ from app.clients.rustapp.exceptions import (
 from app.clients.rustapp.moderation import is_player, read, results
 from app.crud.moderation import now_ms, set_manual_whitelist
 from app.crud.players import whitelisted
+from app.crud.telegram_access import grant_filter
 from app.models import Decision
+from app.models.moderation import TelegramGrant
 from app.models.moderation import TelegramKDNotice as Notice
 from app.services.moderation.bans import ban_request
 from app.services.moderation.collect import fetch_profile
@@ -65,7 +67,9 @@ async def active_ban(client: RustAppClient, project: int, sid: str) -> int | Non
     raise RustAppResponseError("Неполная история банов")
 
 
-async def prepare(db: AsyncSession, client: RustAppClient, card: Notice) -> Decision | None:
+async def prepare(
+    db: AsyncSession, client: RustAppClient, card: Notice, grant: TelegramGrant
+) -> Decision | None:
     project, sid = card.project_id, card.steam_id
     if not is_player(sid) or card.created_at <= now_ms() - DAY:
         card.reply = "Карточка устарела, действие не выполнено."
@@ -136,6 +140,8 @@ async def prepare(db: AsyncSession, client: RustAppClient, card: Notice) -> Deci
             "settings": {"action": "ban", "version": 1},
             "evidence": {
                 "notice_id": card.id,
+                "grant_id": grant.id,
+                "discord_id": grant.discord_id,
                 "requested_at": now_ms(),
                 "prior_check": prior_check,
             },
@@ -150,8 +156,9 @@ async def process_card_action(
     sessions: async_sessionmaker[AsyncSession], client: RustAppClient, project: int, server: int
 ) -> bool:
     async with sessions.begin() as db:
-        card = await db.scalar(
-            select(Notice)
+        result = await db.execute(
+            select(Notice, TelegramGrant)
+            .join(TelegramGrant, and_(*grant_filter(Notice.project_id, Notice.chat_id, "cards")))
             .where(
                 Notice.project_id == project,
                 Notice.server_id == server,
@@ -161,10 +168,16 @@ async def process_card_action(
             .limit(1)
             .with_for_update(skip_locked=True)
         )
-        if not card:
+        if not (pair := result.first()):
+            return False
+        card, grant = pair
+        permission = {"ban": "ban", "allow": "whitelist"}.get(card.action)
+        if permission not in grant.permissions:
+            card.action = None
+            card.reply = "Нет прав на это действие."
             return False
         try:
-            row = await prepare(db, client, card)
+            row = await prepare(db, client, card, grant)
         except (RustAppError, ValueError) as exc:
             logger.warning("Карточка №%d: проверка не удалась | %s", card.id, type(exc).__name__)
             card.reply = "Не удалось проверить баны или профиль RustApp. Повторите позже."

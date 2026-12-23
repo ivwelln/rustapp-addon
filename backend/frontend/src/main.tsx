@@ -8,6 +8,7 @@ import { Players } from './Players'
 import { RegistrationBatches } from './RegistrationBatches'
 import { RegistrationTolerance } from './RegistrationTolerance'
 import { Decisions } from './Decisions'
+import { TelegramAccess } from './TelegramAccess'
 import { Telegram } from './shared'
 import './glass.css'
 
@@ -125,7 +126,10 @@ function App() {
           ) : page === 'decisions' ? (
             <Decisions {...props} />
           ) : page === 'telegram' ? (
-            <Telegram data={props.data} />
+            <>
+              <TelegramAccess local={props.data.can_review_decisions} />
+              <Telegram data={props.data} />
+            </>
           ) : (
             <Overview {...props} />
           ),

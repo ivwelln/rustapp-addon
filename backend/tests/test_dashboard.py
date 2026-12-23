@@ -119,7 +119,9 @@ async def test_dashboard_project_info_uses_scoped_sanitized_snapshots(monkeypatc
 
 
 @pytest.mark.skipif(not os.getenv("MODERATION_TEST_DB_URL"), reason="Требуется тестовая PostgreSQL")
-async def test_public_dashboard_shows_telegram_profiles_without_private_fields(monkeypatch):
+async def test_public_dashboard_shows_telegram_profiles_without_private_fields(
+    monkeypatch, authorize
+):
     project = uuid4().int % (2**30) + 1
     chat_id = uuid4().int % (2**40) + 1
     steam_id = "76561198000004562"
@@ -155,6 +157,8 @@ async def test_public_dashboard_shows_telegram_profiles_without_private_fields(m
                     }
                 },
             )
+            await authorize(db, project, chat_id)
+            await authorize(db, project, chat_id + 1)
             db.add_all((subscriber, unnamed, decision))
             await db.flush()
             number, decision_id = str(subscriber.dashboard_id), decision.id

@@ -25,6 +25,7 @@ from app.crud.moderation_control import autoban_enabled
 from app.crud.player_data import known_sessions
 from app.crud.players import whitelist_for_playtime, whitelisted
 from app.crud.presence import player_is_afk, presence_is_current, save_presence
+from app.crud.telegram_access import authorized
 from app.models import (
     Decision,
     PlayerData,
@@ -769,7 +770,7 @@ async def reconcile(
                     literal(row.id),
                     TelegramSubscription.chat_id,
                     TelegramSubscription.subscribed_at,
-                ),
+                ).where(authorized(project, TelegramSubscription.chat_id, "notifications")),
             )
             .on_conflict_do_nothing()
         )

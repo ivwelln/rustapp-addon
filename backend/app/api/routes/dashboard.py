@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import secrets
 from collections.abc import AsyncIterator
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
@@ -13,10 +14,11 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import func, select
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.rustapp.moderation import is_player
+from app.crud import telegram_access
 from app.crud.moderation import now_ms, set_manual_whitelist
 from app.crud.moderation_control import (
     autoban_enabled,
@@ -40,7 +42,7 @@ from app.models import (
     RustAppRequest,
     TelegramSubscription,
 )
-from app.models.moderation import RegistrationBatch
+from app.models.moderation import RegistrationBatch, TelegramGrant
 from app.services.dashboard.batches import BatchChange, change_batch, list_batches
 from app.services.dashboard.decisions import decision_details, decision_summary
 from app.services.dashboard.roster import STEAM_AVATAR_HOSTS, online_players
@@ -60,6 +62,7 @@ HEADERS = {
 }
 REMOTE_EDIT_ROUTES = {
     "/api/dashboard/autoban",
+    "/api/dashboard/telegram-access",
     "/api/dashboard/poll-interval",
     "/api/dashboard/p01-tolerance",
     "/api/dashboard/registration-batches",
@@ -97,6 +100,7 @@ async def dashboard_ready(request: Request) -> dict[str, str]:
             await db.execute(select(ModerationControl).limit(0))
             await db.execute(select(RegistrationBatch).limit(0))
             await db.execute(select(TelegramSubscription.username).limit(0))
+            await db.execute(select(TelegramGrant.id).limit(0))
             await db.execute(select(ProjectSnapshot.project_id).limit(0))
             await db.execute(select(ProjectPlayerCount.project_id).limit(0))
     except (OSError, SQLAlchemyError):
@@ -164,6 +168,14 @@ class ModeratorVerdict(BaseModel):
     note: str = Field(default="", max_length=2000)
 
 
+class GrantRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    action: Literal["list", "issue", "revoke"]
+    discord_id: str = Field(default="", max_length=20)
+    permissions: list[str] = Field(default_factory=list, max_length=10)
+    id: int | None = Field(default=None, gt=0, le=2**63 - 1)
+
+
 class EnabledSetting(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -194,6 +206,44 @@ def verify_same_origin(request: Request) -> None:
 def invalidate_public_snapshot(request: Request) -> None:
     if public_dashboard(request):
         request.app.state.dashboard_updates.notify()
+
+
+@router.put("/api/dashboard/telegram-access", include_in_schema=False)
+async def manage_access(request: Request, response: Response, body: GrantRequest) -> dict:
+    verify_same_origin(request)
+    response.headers.update(HEADERS)
+    secret = getattr(request.app.state, "telegram_admin_token", None)
+    if public_dashboard(request) or secret:
+        if not secret or len(secret.get_secret_value()) < 32:
+            raise HTTPException(403, "Настройте APP_TELEGRAM_ADMIN_TOKEN на хосте.")
+        supplied = request.headers.get("X-RustApp-Admin", "")
+        if not secrets.compare_digest(supplied.encode(), secret.get_secret_value().encode()):
+            raise HTTPException(403, "Неверный секрет владельца.")
+    sessions = request.app.state.dashboard_sessions
+    project = request.app.state.dashboard_project
+    if sessions is None:
+        raise HTTPException(503, "PostgreSQL не настроена")
+    result = {"permissions": telegram_access.PERMISSIONS}
+    try:
+        async with sessions.begin() as db:
+            if body.action == "issue":
+                result["key"] = await telegram_access.issue(
+                    db, project, body.discord_id, body.permissions
+                )
+            elif body.action == "revoke":
+                if body.id is None:
+                    raise HTTPException(422, "Выберите ключ.")
+                await telegram_access.revoke(db, project, body.id)
+            result["grants"] = await telegram_access.list_grants(db, project)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    except IntegrityError:
+        raise HTTPException(409, "Ключ уже выдан. Обновите список.") from None
+    except (OSError, SQLAlchemyError):
+        raise HTTPException(503, "Не удалось получить данные о доступе.") from None
+    if body.action != "list":
+        invalidate_public_snapshot(request)
+    return result
 
 
 @router.put("/api/dashboard/autoban", include_in_schema=False)
@@ -497,7 +547,7 @@ async def query_snapshot(request: Request) -> dict:
             defaults = getattr(request.app.state, "dashboard_patterns", None) or Patterns()
             rules = await project_patterns(db, project, defaults)
             batches = await list_batches(db, project)
-            telegram_subscribers = await dashboard_subscribers(db, public=public)
+            telegram_subscribers = await dashboard_subscribers(db, project, public=public)
     except (OSError, SQLAlchemyError):
         raise HTTPException(
             status_code=503, detail="PostgreSQL или миграции пока недоступны", headers=HEADERS
@@ -530,7 +580,7 @@ async def query_snapshot(request: Request) -> dict:
     }
 
 
-async def dashboard_subscribers(db: AsyncSession, *, public: bool) -> list[dict]:
+async def dashboard_subscribers(db: AsyncSession, project: int, *, public: bool) -> list[dict]:
     columns = (
         TelegramSubscription.dashboard_id,
         TelegramSubscription.display_name,
@@ -538,7 +588,11 @@ async def dashboard_subscribers(db: AsyncSession, *, public: bool) -> list[dict]
     )
     if not public:
         columns += (TelegramSubscription.subscribed_at,)
-    rows = await db.execute(select(*columns).order_by(TelegramSubscription.dashboard_id))
+    rows = await db.execute(
+        select(*columns)
+        .where(telegram_access.authorized(project, TelegramSubscription.chat_id))
+        .order_by(TelegramSubscription.dashboard_id)
+    )
     return [
         {
             "number": str(number), "name": name, "username": username,

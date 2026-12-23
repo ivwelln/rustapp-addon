@@ -111,7 +111,7 @@ async def handle_subscription(
         return None
 
     chat = message["chat"]
-    if chat["type"] not in {"private", "group", "supergroup"}:
+    if chat["type"] != "private":
         return None
     if username.casefold() != bot_username and (username or chat["type"] != "private"):
         return None
@@ -137,8 +137,7 @@ async def handle_subscription(
         )
         return (
             chat_id,
-            "🔔 Подписка включена. Уведомления о банах и сбоях RustApp.\n"
-            "Карточки K/D > 5 доступны в личном чате с ботом.\n"
+            "🔔 Подписка включена. Уведомления зависят от ваших прав.\n"
             "Имя и @username (если есть) видны в списке подписчиков панели.\n\n"
             "/stop — отписаться и убрать профиль из списка.",
         )

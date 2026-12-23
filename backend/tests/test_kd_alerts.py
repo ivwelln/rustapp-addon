@@ -25,7 +25,7 @@ def test_kd_strictly_over_five():
 
 
 @pytest.fixture
-async def store():
+async def store(authorize):
     if not os.getenv("MODERATION_TEST_DB_URL"):
         pytest.skip("Требуется тестовая PostgreSQL")
     project = uuid4().int % (2**29) + 1
@@ -34,6 +34,7 @@ async def store():
     sessions = async_sessionmaker(engine)
     try:
         async with sessions.begin() as db:
+            await authorize(db, project, chat)
             db.add_all([TelegramSubscription(chat_id=chat), TelegramSubscription(chat_id=-chat)])
         yield sessions, project, chat
     finally:
@@ -212,7 +213,7 @@ async def test_manual_actions(store, case):
             )
             return reply.alert
 
-    assert "недоступна" in await click("ban", actor=chat + 1)
+    assert "нужна активация" in await click("ban", actor=chat + 1)
     assert "недоступна" in await click("ban", msg=45)
     action = "allow" if "allow" in case else "ban"
     assert "Проверяем" in await click(action)
