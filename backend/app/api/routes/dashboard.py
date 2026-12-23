@@ -40,6 +40,8 @@ from app.models import (
     RustAppRequest,
     TelegramSubscription,
 )
+from app.models.moderation import RegistrationBatch
+from app.services.dashboard.batches import BatchChange, change_batch, list_batches
 from app.services.dashboard.decisions import decision_details, decision_summary
 from app.services.dashboard.roster import STEAM_AVATAR_HOSTS, online_players
 from app.services.moderation.facts import MAX_P01_SECONDS, Patterns
@@ -60,6 +62,7 @@ REMOTE_EDIT_ROUTES = {
     "/api/dashboard/autoban",
     "/api/dashboard/poll-interval",
     "/api/dashboard/p01-tolerance",
+    "/api/dashboard/registration-batches",
     "/api/dashboard/players/{steam_id}/whitelist",
 }
 
@@ -92,6 +95,7 @@ async def dashboard_ready(request: Request) -> dict[str, str]:
         async with sessions() as db:
             await db.execute(select(CombatDeath.event_id).limit(0))
             await db.execute(select(ModerationControl).limit(0))
+            await db.execute(select(RegistrationBatch).limit(0))
             await db.execute(select(TelegramSubscription.username).limit(0))
             await db.execute(select(ProjectSnapshot.project_id).limit(0))
             await db.execute(select(ProjectPlayerCount.project_id).limit(0))
@@ -256,6 +260,28 @@ async def update_p01_tolerance(
     logger.info("Допуск P01 изменён | проект=%d допуск=%d с", project, body.seconds)
     invalidate_public_snapshot(request)
     return body.model_dump()
+
+
+@router.put("/api/dashboard/registration-batches", include_in_schema=False)
+async def update_batches(request: Request, response: Response, body: BatchChange) -> dict:
+    verify_same_origin(request)
+    response.headers.update(HEADERS)
+    sessions = request.app.state.dashboard_sessions
+    if sessions is None:
+        raise HTTPException(status_code=503, detail="PostgreSQL не настроена", headers=HEADERS)
+    project = request.app.state.dashboard_project
+    try:
+        async with sessions.begin() as db:
+            await change_batch(db, project, body)
+            result = await list_batches(db, project)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc), headers=HEADERS) from None
+    except (OSError, SQLAlchemyError):
+        raise HTTPException(
+            status_code=503, detail="Не удалось изменить P19", headers=HEADERS
+        ) from None
+    invalidate_public_snapshot(request)
+    return {"registration_batches": result}
 
 
 @router.put("/api/dashboard/players/{steam_id}/whitelist", include_in_schema=False)
@@ -470,6 +496,7 @@ async def query_snapshot(request: Request) -> dict:
             poll_seconds = await player_poll_seconds(db, project)
             defaults = getattr(request.app.state, "dashboard_patterns", None) or Patterns()
             rules = await project_patterns(db, project, defaults)
+            batches = await list_batches(db, project)
             telegram_subscribers = await dashboard_subscribers(db, public=public)
     except (OSError, SQLAlchemyError):
         raise HTTPException(
@@ -495,6 +522,7 @@ async def query_snapshot(request: Request) -> dict:
         "autoban_enabled": enabled,
         "poll_seconds": poll_seconds,
         "p01_tolerance_seconds": rules.P01.tolerance_seconds,
+        "registration_batches": batches,
         "players": roster,
         "decisions": [decision_summary(decision) for decision in decisions],
         "telegram_subscribers": telegram_subscribers,

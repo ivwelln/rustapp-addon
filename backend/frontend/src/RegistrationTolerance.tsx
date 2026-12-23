@@ -73,8 +73,9 @@ export function RegistrationTolerance({ data, connected, update }: LiveProps) {
         </div>
       </fieldset>
       <p className="caption-5">От 0 (точное совпадение) до 3 суток в каждую сторону. По умолчанию — 60 сек.</p>
+      {current < 120 && <p className="caption-5">Дополнительно наблюдаем совпадения до ±120 с без передачи в P02.</p>}
       {valid && seconds > 60 && (
-        <p className="p01-warning">Чем шире допуск, тем чаще возможны случайные совпадения и ошибочные автобаны по P02.</p>
+        <p className="p01-warning">Чем шире допуск, тем чаще возможны случайные совпадения.</p>
       )}
       <p role="status" className="setting-message caption-5" data-error={!valid || status === 'error'}>
         {!valid ? `Введите целое число от 0 до ${maxSeconds / scale}.`

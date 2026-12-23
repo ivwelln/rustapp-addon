@@ -5,6 +5,7 @@ import { GlassStyles } from './components/liquid-glass/glass-layer'
 import { request, type Snapshot } from './api'
 import { Overview } from './Overview'
 import { Players } from './Players'
+import { RegistrationBatches } from './RegistrationBatches'
 import { RegistrationTolerance } from './RegistrationTolerance'
 import { Decisions } from './Decisions'
 import { Telegram } from './shared'
@@ -106,6 +107,9 @@ function App() {
           {status || 'В сети'}
         </p>
       </div>
+      {page === 'rules' && props && createPortal(
+        <RegistrationBatches {...props} />, document.getElementById('batches-content')!,
+      )}
       {target &&
         createPortal(
           !props ? (

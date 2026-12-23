@@ -34,7 +34,17 @@ export interface Decision {
   ban_id: number | null
 }
 
+export interface Batch {
+  id: number
+  revision: number
+  start_s: number
+  end_s: number
+  mode: 'observe' | 'review' | 'suggested'
+  stats: { total: number; seeds: number; issued: number; clear: number; ips: number; providers: number } | null
+}
+
 export interface Snapshot {
+  registration_batches: Batch[]
   updated_at: string
   project: number
   moderation_server_id: number | null
@@ -90,6 +100,10 @@ export async function request<T>(path: string, body?: object, signal?: AbortSign
       body: JSON.stringify(body),
     }),
   })
+  if (response.status === 409) {
+    const error = await response.json()
+    throw new Error(error.detail)
+  }
   if (!response.ok) throw new Error(`Сервер вернул HTTP ${response.status}`)
   return response.json()
 }

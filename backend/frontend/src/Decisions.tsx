@@ -35,6 +35,10 @@ interface Detail extends Decision {
       repeated_victims?: number
       network?: string[]
       variant?: 'whitelisted_victim' | 'distinct_victims'
+      batch_id?: number
+      start_s?: number
+      end_s?: number
+      trial_seconds?: number
       signed_at?: number
       first_seen?: number
       window_start?: number
@@ -176,6 +180,10 @@ function Evidence({ record }: { record: Detail }) {
                 [rule.code === 'P15' ? 'Порог повторных попаданий, %' : 'Порог попаданий в голову, %', settings.percent],
                 ['Минимум жертв с повторными попаданиями', settings.repeated_victims],
                 ['Возраст профиля, мин', settings.age_minutes],
+                ['Номер интервала P19', evidence.batch_id],
+                ['Начало интервала', evidence.start_s && evidenceDate(evidence.start_s * 1000)],
+                ['Конец интервала', evidence.end_s && evidenceDate(evidence.end_s * 1000)],
+                ['Наблюдение без P02, с', evidence.trial_seconds],
                 ['Допуск даты Steam, с', settings.tolerance_seconds],
                 ['Срок после бана, календарных месяцев', settings.months],
                 ['Срок репорта после смерти, мин', settings.report_minutes],
