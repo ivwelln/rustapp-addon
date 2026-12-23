@@ -1,0 +1,140 @@
+import json
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import httpx2
+import pytest
+
+from app.clients.alkad import MAX_IMAGE_BYTES, Alkad
+from app.core.config import TelegramSettings
+
+SID = "76561198000000000"
+SERVER = uuid4()
+
+
+def settings(key="test-key"):
+    return TelegramSettings(
+        alkad_access_token=key,
+        alkad_server_uuid=SERVER,
+        alkad_image_host="cdn.example.org",
+        _secrets_dir=None,
+    )
+
+
+def item(path, age=1, sid=SID):
+    return dict(
+        steam_id=sid,
+        created_at=(datetime.now(UTC) - timedelta(minutes=age)).isoformat(),
+        url=f"https://cdn.example.org/{path}?sig=hidden",
+    )
+
+
+def batch(items, status=200):
+    return httpx2.Response(
+        200,
+        headers={"Set-Cookie": "session=test; Domain=panel.alkad.org"},
+        json={"results": [{"id": "0", "status": status, "data": {"items": items}}]},
+    )
+
+
+async def test_history_filters_and_caches_only_three_latest_for_exact_player(caplog):
+    calls = []
+
+    def respond(request):
+        calls.append(request.url.path)
+        if request.method == "POST":
+            assert (
+                request.url == f"https://panel.alkad.org/api/client/servers/{SERVER}/screen/batch"
+            )
+            assert request.headers["authorization"] == "Bearer test-key"
+            assert json.loads(request.content) == {
+                "requests": [{"id": "0", "path": f"history/screenshots?steam_id={SID}"}]
+            }
+            return batch(
+                [
+                    item("old", 1441),
+                    item("wrong", sid="76561198000000001"),
+                    item("too-old", 10),
+                    item("new", 2, int(SID)),
+                    item("new", 3),
+                    item("middle", 4),
+                    item("last", 5),
+                    item("future", -10),
+                    None,
+                    {},
+                    {**item("unknown"), "created_at": "bad"},
+                    *[
+                        {**item("no"), "url": url}
+                        for url in (
+                            "https://cdn.example.org.evil.test/x",
+                            "https://127.0.0.1/",
+                            "https://cdn.example.org:8000/x",
+                            "https://user@panel.alkad.org/x",
+                            "http://cdn.example.org/x",
+                            "https://cdn.example.org@localhost/x",
+                            None,
+                        )
+                    ],
+                ]
+            )
+        assert request.url.host == "cdn.example.org"
+        assert "authorization" not in request.headers and "cookie" not in request.headers
+        return httpx2.Response(200, content=b"\xff\xd8\xff" + request.url.path.encode())
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
+        assert Alkad.configured(http, settings("eyJabc.def.ghi")) is None
+        api = Alkad.configured(http, settings())
+        assert not await api.screenshots(SID + "&x")
+        result = await api.screenshots(SID)
+        assert [x.content[3:] for x in result] == [b"/new", b"/middle", b"/last"]
+        assert await api.screenshots(SID) == result
+    assert len(calls) == 4
+    assert "hidden" not in caplog.text and "test-key" not in caplog.text
+
+
+async def test_no_secrets_in_image_requests_no_redirects_or_oversize():
+    def respond(request):
+        if request.method == "POST":
+            return batch(
+                [
+                    {**item(path), "url": f"https://panel.alkad.org/{path}"}
+                    for path in ("valid", "redirect", "big")
+                ]
+            )
+        assert "cookie" not in request.headers and "authorization" not in request.headers
+        if request.url.path == "/redirect":
+            return httpx2.Response(302, headers={"Location": "https://example.org"})
+        if request.url.path == "/big":
+            return httpx2.Response(
+                200, headers={"Content-Length": str(MAX_IMAGE_BYTES + 1)}, content=b"\xff\xd8\xff"
+            )
+        assert request.url.path == "/valid"
+        return httpx2.Response(200, content=b"\x89PNG\r\n\x1a\nabc")
+
+    async with httpx2.AsyncClient(
+        transport=httpx2.MockTransport(respond), follow_redirects=True
+    ) as http:
+        api = Alkad.configured(http, settings())
+        (shot,) = await api.screenshots(SID)
+        assert shot.mime == "image/png"
+
+
+@pytest.mark.parametrize("status", [401, 403, 429, 500, "invalid", "inner", "timeout"])
+async def test_outage_is_nonfatal_and_backs_off(status, caplog):
+    calls = []
+
+    def respond(request):
+        calls.append(1)
+        if status == "invalid":
+            return httpx2.Response(200, content=b"invalid")
+        if status == "inner":
+            return batch([], 403)
+        if status == "timeout":
+            raise httpx2.ReadTimeout("test-key")
+        return httpx2.Response(status, content=b"test-key", headers={"Retry-After": "125"})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
+        api = Alkad.configured(http, settings())
+        assert await api.screenshots(SID) == ()
+        assert await api.screenshots("76561198000000001") == ()
+    assert len(calls) == 1 and "test-key" not in caplog.text
