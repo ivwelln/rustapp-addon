@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from collections import deque
-from datetime import UTC, datetime
+from datetime import datetime
 
 import httpx2
 from pydantic import SecretStr
@@ -26,10 +26,11 @@ from app.models import (
 )
 from app.models.moderation import TelegramGrant
 from app.models.moderation import TelegramKDNotice as Notice
-from app.services.moderation.evaluate import REGISTRATION, describe
+from app.services.moderation.evaluate import REGISTRATION
 from app.services.moderation.facts import Session
 from app.services.moderation.patterns.autoregistration import MSK
 from app.services.moderation.subscriptions import unsubscribe
+from app.services.moderation.telegram_format import number, registration_period, text
 from app.services.moderation.weapons import RANGED_WEAPONS
 from app.services.research.playtime import DAY
 
@@ -40,18 +41,22 @@ def high_kd(kills: int, deaths: int) -> bool:
     return kills > 5 * max(1, deaths)
 
 
-def clean(value: object, limit: int = 60) -> str:
-    return (" ".join(value.split())[:limit] if isinstance(value, str) else "") or "—"
+# Pre-upgrade queued cards are plain text, including arbitrary player nicknames.
+HTML_CARD = "tg-html-v1:"
 
 
 def duration(seconds: object) -> str:
     if type(seconds) is not int or seconds < 0:
         return "—"
-    return f"{seconds // 3600} ч {seconds // 60 % 60:02} мин {seconds % 60:02} с"
+    hours, rest = divmod(seconds, 3600)
+    minutes = rest // 60
+    if hours:
+        return f"{hours} ч" + (f" {minutes} мин" if minutes else "")
+    return f"{minutes} мин" if minutes else f"{seconds} с"
 
 
 def clock(at: int) -> str:
-    return datetime.fromtimestamp(at / 1000, UTC).strftime("%d.%m %H:%M")
+    return datetime.fromtimestamp(at / 1000, MSK).strftime("%d.%m %H:%M")
 
 
 def steam_ban(value: object) -> str:
@@ -62,6 +67,25 @@ def steam_ban(value: object) -> str:
     return str(value) if type(value) is int else "—"
 
 
+def event_line(at: int, event: dict, opponent: object) -> str:
+    fields = [clock(at), text(event.get("weapon"), 28)]
+    distance = event.get("distance")
+    if type(distance) in (float, int) and distance >= 0:
+        fields.append(f"{number(distance)} м")
+    if event.get("head") is True:
+        fields.append("в голову")
+    line = " · ".join(fields)
+    if is_player(opponent):
+        line += f"\n<code>{opponent}</code>"
+    return line
+
+
+def details_block(title: str, rows: list[str]) -> str:
+    body = "\n".join(rows)
+    tag = "blockquote expandable" if body.count("\n") >= 3 else "blockquote"
+    return f"<b>{title}</b>\n<{tag}>{body}</blockquote>"
+
+
 def format_card(
     session: Session,
     at: int,
@@ -70,84 +94,115 @@ def format_card(
     deaths: list[tuple[int, int]],
     bans: list[tuple[int, dict]],
     project_ms: int | None,
+    registration: dict | None = None,
 ) -> str:
     def payload(key):
         return responses.get(key, {}).get("payload", {})
 
     details = payload("details")
-    player = details.get("player", {})
+    player = details.get("player") or {}
     network = player.get("ip_details") or {}
     steam = player.get("steam_data") or {}
     entity = details.get("entity")
     seconds = entity.get("seconds_connected") if isinstance(entity, dict) else None
     sid = session.steam_id
-    team = player.get("team")
-    members = details.get("team")
-    names = {
-        m.get("steam_id"): clean(m.get("steam_name"), 32)
-        for m in (members if isinstance(members, list) else [])
-        if isinstance(m, dict) and is_player(m.get("steam_id"))
-    }
-    teammates = "—"
-    if isinstance(team, list):
-        ids = [x for x in team if is_player(x) and x != sid]
-        teammates = ", ".join(f"{names.get(x, '')} {x}".strip() for x in ids[:8]) or "нет"
-    reports = payload("reports")
-    reasons = [
-        clean(r.get("reason"), 35) for r in reports.get("results") or [] if isinstance(r, dict)
-    ]
-    count = reports.get("total", len(reasons) if "results" in reports else "—")
     k, d = len(kills), len(deaths)
-    hours = steam.get("rust_hours_total")
-    rust = f"{hours:g} ч" if type(hours) in (float, int) and hours >= 0 else "—"
-    played = duration(project_ms // 1000 if project_ms is not None else None)
+    ratio = number(k / max(1, d))
+    title = (
+        registration_header(registration) if registration else f"<b>🎯 Высокий K/D · {ratio}</b>"
+    )
+    score = f"Убийства: <b>{k}</b>   Смерти: <b>{d}</b>"
+    if registration:
+        score = f"K/D: <b>{ratio}</b>   " + score
     lines = [
-        f"🔔 K/D {k / max(1, d):.2f} · {k} убийств / {d} смертей",
-        "За 24 ч на проекте · дальнобойные убийства",
-        f"{clock(at)} UTC · проект {session.project_id} · сервер {session.server_id}",
+        title,
         "",
-        f"👤 {clean(player.get('steam_name'))} · пиратский клиент",
-        f"SteamID: {sid}",
-        f"Провайдер: {clean(network.get('provider'))}",
-        f"Город: {clean(network.get('city'))} · {clean(network.get('country_code'))}",
-        f"Rust в Steam: {rust} · на проекте за год: {played}",
-        f"На сервере сейчас: {duration(seconds)}",
-        f"Тиммейты: {teammates}",
-        f"Проверки: {payload('checks').get('total', '—')}",
-        f"Репорты: {count}" + (" · " + ", ".join(reasons[:3]) if reasons else ""),
-        "Блокировки в базе: "
-        + (
-            ", ".join(f"№{key} {clean(ban.get('reason'), 40)}" for key, ban in bans) or "не найдены"
-        ),
+        f"<b>{text(player.get('steam_name'), 48)}</b> · <code>{text(sid, 17)}</code>",
+        f"Сервер №{session.server_id} · {clock(at)} МСК",
+        "",
+        score,
+        "<i>За 24 ч · только дальнобойные убийства</i>",
     ]
+    hours = steam.get("rust_hours_total")
+    rust = f"{number(hours)} ч" if type(hours) in (float, int) and hours >= 0 else "—"
+    played = duration(project_ms // 1000 if project_ms is not None else None)
+    lines.extend(
+        [
+            "",
+            "<b>⏱ Время в игре</b>",
+            f"Сессия: {duration(seconds)} · Rust: {rust}",
+            f"На проекте за год: {played}",
+        ]
+    )
+    location = [
+        text(network[key], 48) for key in ("city", "country_code", "provider") if network.get(key)
+    ]
+    if location:
+        lines.append("📍 " + " · ".join(location))
+    reports = payload("reports")
+    reasons = list(
+        dict.fromkeys(
+            text(r["reason"], 35)
+            for r in reports.get("results") or []
+            if isinstance(r, dict) and r.get("reason")
+        )
+    )
+    count = reports.get(
+        "total", len(reports["results"]) if isinstance(reports.get("results"), list) else None
+    )
+    lines.extend(
+        [
+            "",
+            "<b>🔎 Проверки и жалобы</b>",
+            f"Проверки: {text(payload('checks').get('total'), 9)} · Репорты: {text(count, 9)}",
+        ]
+    )
+    if reasons:
+        lines.append(" · ".join(reasons[:3]))
+    if bans:
+        lines.append(
+            "Баны в базе: "
+            + "; ".join(f"№{key} {text(ban.get('reason'), 40)}" for key, ban in bans[:3])
+        )
     flags = steam.get("ban_data")
     if isinstance(flags, dict):
-        lines.append(
-            "Steam: "
-            + ", ".join(
-                f"{title}: {steam_ban(flags.get(key))}"
-                for key, title in (
-                    ("vac_ban", "VAC"),
-                    ("game_ban", "игровые"),
-                    ("community_ban", "сообщество"),
-                )
-            )
-        )
-    lines.extend(["", "🎯 Последние убийства · UTC"])
-    for kill in kills[:5]:
-        distance = kill.get("distance")
-        meters = f" · {distance:g} м" if type(distance) in (float, int) else ""
-        lines.append(
-            f"{clock(kill['created_at'])} · {kill['victim']} · {clean(kill['weapon'])}{meters}"
-        )
-    lines.extend(["", "☠ Последние смерти · UTC" if deaths else "☠ Смертей нет"])
-    feed = {event.get("id"): event for event in payload("kill-feed").get("results", [])}
-    for key, when in deaths[:5]:
-        event = feed.get(key, {})
-        actor = event.get("initiator")
-        attacker = actor.get("steam_id") if isinstance(actor, dict) else None
-        lines.append(f"{clock(when)} · {clean(attacker)} · {clean(event.get('weapon'))}")
-    return "\n".join(lines)[:3500]
+        labels = [("vac_ban", "VAC"), ("game_ban", "игровые"), ("community_ban", "сообщество")]
+        active = [
+            f"{label}: {value}"
+            for key, label in labels
+            if (value := steam_ban(flags.get(key))) not in ("нет", "0", "—")
+        ]
+        if active:
+            lines.append("Steam · " + " · ".join(active))
+    team = player.get("team")
+    if isinstance(team, list):
+        members = details.get("team") or []
+        names = {
+            m["steam_id"]: text(m["steam_name"], 25)
+            for m in members
+            if isinstance(m, dict) and is_player(m.get("steam_id")) and m.get("steam_name")
+        }
+        ids = list(dict.fromkeys(x for x in team if is_player(x) and x != sid))
+        if ids:
+            rows = [f"{names.get(x, '')} <code>{x}</code>".strip() for x in ids[:8]]
+            lines.extend(["", details_block(f"👥 Команда · {len(ids)}", rows)])
+        else:
+            lines.append("Без команды")
+    if kills:
+        rows = [event_line(kill["created_at"], kill, kill.get("victim")) for kill in kills[:5]]
+        lines.extend(["", details_block("🎯 Последние убийства", rows)])
+    if deaths:
+        feed = {
+            e.get("id"): e for e in payload("kill-feed").get("results") or [] if isinstance(e, dict)
+        }
+        rows = []
+        for key, when in deaths[:5]:
+            event = feed.get(key, {})
+            actor = event.get("initiator")
+            attacker = actor.get("steam_id") if isinstance(actor, dict) else None
+            rows.append(event_line(when, event, attacker))
+        lines.extend(["", details_block("☠️ Последние смерти", rows)])
+    return "\n".join(lines)
 
 
 def registration_header(matches: dict) -> str:
@@ -155,21 +210,22 @@ def registration_header(matches: dict) -> str:
     signed = matches[codes[0]]["evidence"]["signed_at"]
     registered = datetime.fromtimestamp(signed / 1000, MSK)
     priority = any(matches[c]["settings"]["action"] == "review" for c in codes)
-    lines = [
-        "🔎 Возможный авторег · " + ("приоритетная проверка" if priority else "наблюдение"),
-        f"Регистрация Steam: {registered:%d.%m.%Y %H:%M:%S} МСК",
-    ]
+    label = "приоритет" if priority else "наблюдение"
+    lines = [f"<b>🔎 Возможный авторег · {label}</b>", f"Steam: {registered:%d.%m.%Y %H:%M:%S} МСК"]
     for code in codes:
-        match = matches[code]
-        if code == "P01":
-            info = match["evidence"]
+        info = matches[code]["evidence"]
+        if code in ("P01", "P02"):
             closest = min(info["bans"], key=lambda b: abs(b["signed_at"] - signed))
             gap = abs(closest["signed_at"] - signed) / 1000
-            trial = " (тест ±120 с)" if info.get("trial_seconds") else ""
-            lines.append(f"P01{trial}: ближайший бан №{closest['id']} · разница {gap:g} с")
+            trial = f" (тест ±{info['trial_seconds']} с)" if info.get("trial_seconds") else ""
+            note = f"бан №{closest['id']} · разница {number(gap)} с{trial}"
+        elif code == "P18":
+            note = "регистрация 06–10.02.2019"
         else:
-            lines.append(f"{code}: {describe(code, match)}")
-    lines.append("Совпадение даты не доказывает нарушение. По нему автобана нет.\n")
+            window = registration_period(info["start_s"], info["end_s"])
+            note = f"серия №{info['batch_id']} · {window}"
+        lines.append(f"<code>{code}</code> · {note}")
+    lines.append("<i>Дата не доказывает нарушение. По ней автобана нет.</i>")
     return "\n".join(lines)
 
 
@@ -255,9 +311,9 @@ async def queue_player_cards(
     if times and times.live_session_key == session.connected_at and times.live_ms is not None:
         if times.annual_before == times.live_started_at and project_ms is not None:
             project_ms += times.live_ms
-    card = format_card(session, at, responses or {}, kills, deaths, bans, project_ms)
-    if registration:
-        card = (registration_header(registration) + "\n" + card)[:4000]
+    card = HTML_CARD + format_card(
+        session, at, responses or {}, kills, deaths, bans, project_ms, registration
+    )
     chats = list(await db.scalars(subscribers.with_for_update()))
     if chats:
         await db.execute(
@@ -307,7 +363,9 @@ async def send_next_card(
         try:
             if notice.reply:
                 await send_message(
-                    http, token, notice.chat_id, f"{notice.steam_id} · {notice.reply}"
+                    http, token, notice.chat_id,
+                    f"{text(notice.reply, 220)}\n<code>{text(notice.steam_id)}</code>",
+                    html=True,
                 )
                 notice.reply = None
             else:
@@ -315,7 +373,7 @@ async def send_next_card(
                 keyboard = [[{"text": "Открыть в RustApp", "url": url}]]
                 for permission, action, label in (
                     ("ban", "ban", "🚫 Заблокировать за чит"),
-                    ("whitelist", "allow", "Добавить в белый список"),
+                    ("whitelist", "allow", "✅ В белый список"),
                 ):
                     if permission in rights:
                         keyboard.append([{
@@ -332,7 +390,8 @@ async def send_next_card(
                     }])
                     images = await alkad.screenshots(notice.steam_id)
                 notice.message_id = await send_message(
-                    http, token, notice.chat_id, notice.card, keyboard=keyboard,
+                    http, token, notice.chat_id, notice.card.removeprefix(HTML_CARD),
+                    keyboard=keyboard, html=notice.card.startswith(HTML_CARD),
                 )
         except TelegramError as exc:
             if not exc.chat_unavailable:

@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING, Any
 import httpx2
 from pydantic import SecretStr
 
+from app.services.moderation.patterns.autoregistration import MSK
+
 if TYPE_CHECKING:
     from app.clients.alkad import Screenshot
 
@@ -86,11 +88,14 @@ async def send_message(
     chat_id: int,
     text: str,
     *,
+    html: bool = False,
     player_url: str | None = None,
     reply_to: int | None = None,
     keyboard: InlineKeyboard | None = None,
 ) -> int:
     payload: dict[str, Any] = {"chat_id": chat_id, "text": text}
+    if html:
+        payload.update(parse_mode="HTML", link_preview_options={"is_disabled": True})
     if reply_to is not None:
         payload["reply_parameters"] = {"message_id": reply_to}
     if keyboard is not None:
@@ -127,7 +132,8 @@ async def send_screenshots(
     media = []
     for i, image in enumerate(images):
         key = "photo" if len(images) == 1 else f"photo{i}"
-        caption = f"ALKAD · {steam_id} · {image.taken:%d.%m.%Y %H:%M:%S} UTC"
+        taken = image.taken.astimezone(MSK)
+        caption = f"{i + 1}/{len(images)} · {taken:%d.%m %H:%M:%S} МСК\nALKAD · {steam_id}"
         files[key] = (f"{key}.{image.mime.split('/')[1]}", image.content, image.mime)
         media.append({"type": "photo", "media": f"attach://{key}", "caption": caption})
     if len(images) == 1:
@@ -146,7 +152,7 @@ async def edit_message(
 ) -> bool:
     result = await request(
         http, token, "editMessageText",
-        chat_id=chat_id, message_id=message_id, text=text,
+        chat_id=chat_id, message_id=message_id, text=text, parse_mode="HTML",
         reply_markup={"inline_keyboard": keyboard or []},
         link_preview_options={"is_disabled": True},
     )

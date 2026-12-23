@@ -63,7 +63,7 @@ async def test_alert_delivery_deduplicates_and_redacts_rustapp_errors(authorize)
     def telegram(request):
         assert request.url.path.endswith("/sendMessage")
         body = json.loads(request.content)
-        assert body["chat_id"] == chat
+        assert body["chat_id"] == chat and body["parse_mode"] == "HTML"
         messages.append(body["text"])
         if len(messages) == 1:
             return httpx2.Response(502)

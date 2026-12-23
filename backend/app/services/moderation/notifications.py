@@ -1,6 +1,5 @@
 import logging
 from datetime import UTC, datetime, timedelta
-from html import escape
 from urllib.parse import urlencode
 
 import httpx2
@@ -15,37 +14,32 @@ from app.models.moderation import TelegramRustAppAlert
 from app.services.dashboard.decisions import reason
 from app.services.moderation.bans import CHEATING_BAN_REASON
 from app.services.moderation.evaluate import MANUAL, MANUAL_REG
+from app.services.moderation.patterns.autoregistration import MSK
 from app.services.moderation.subscriptions import unsubscribe
+from app.services.moderation.telegram_format import reason_text, text
 
 logger = logging.getLogger(__name__)
 
 
 def format_ban_message(decision: Decision, player_name: str | None) -> str:
-    name = " ".join((player_name or "").split())[:100] or "Имя неизвестно"
+    name = text(player_name or "Имя неизвестно", 48)
     pattern = decision.primary_pattern
-    manual = pattern in MANUAL
-    client = "" if manual else " · пиратский клиент"
-    title = "Блокировка по оповещению K/D" if manual else "Автоматическая блокировка"
-    if pattern == MANUAL_REG:
-        title = "Ручная блокировка по оповещению о регистрации Steam"
-    # A previous bot image may not yet understand a new detector's evidence.
-    evidence = reason(decision)
-    if not evidence:
-        logger.warning("Telegram: нет описания правила %s | решение=%s", pattern, decision.id)
-        evidence = "Подробности решения доступны в панели модерации."
+    if pattern in MANUAL:
+        source = "об автореге" if pattern == MANUAL_REG else "K/D"
+        title = f"Бан по оповещению {source}"
+        evidence = ""
+    else:
+        title = f"Автобан · {text(pattern)}"
+        detail = reason(decision) or "Подробности решения доступны в панели модерации."
+        evidence = f"<blockquote>{reason_text(detail)}</blockquote>\n"
     return (
-        f"🚫 <b>{title}</b>\n\n"
-        "👤 <b>Игрок</b>\n"
-        f"{escape(name, quote=False)}{client}\n"
-        f"SteamID <code>{escape(decision.steam_id, quote=False)}</code>\n"
-        f"Проект {decision.project_id} · сервер наблюдения {decision.server_id}\n\n"
-        "⚠️ <b>Причина бана</b>\n"
-        f"{CHEATING_BAN_REASON} · правило <code>{escape(pattern, quote=False)}</code>\n"
-        f"<blockquote>{escape(evidence[:500], quote=False)}</blockquote>\n\n"
-        "⚖️ <b>Вердикт модерации</b>\n"
-        "Бессрочный бан на всех серверах проекта\n"
-        "✅ Подтверждён RustApp\n\n"
-        f"Бан <code>#{decision.external_id}</code> · решение <code>#{decision.id}</code>"
+        f"🚫 <b>{title}</b>\n"
+        f"<b>{name}</b> · <code>{text(decision.steam_id)}</code>\n\n"
+        f"Вердикт: <b>{CHEATING_BAN_REASON}</b> · бессрочно на всех серверах\n"
+        f"{evidence}"
+        f"✅ Подтверждён RustApp · бан <code>#{decision.external_id}</code>\n"
+        f"<i>Решение #{decision.id} · проект {decision.project_id} "
+        f"· сервер {decision.server_id}</i>"
     )
 
 
@@ -103,11 +97,10 @@ async def send_next_notification(
 
 def format_rustapp_alert(alert: TelegramRustAppAlert) -> str:
     lines = [
-        f"⚠️ RustApp · {alert.problem}",
-        f"Проект №{alert.project_id}",
-        alert.endpoint,
-        f"Последний сбой: {alert.last_at.astimezone(UTC):%d.%m.%Y %H:%M:%S} UTC",
-        f"Случаев: {alert.occurrences}",
+        f"<b>⚠️ RustApp · {text(alert.problem, 180)}</b>",
+        f"<code>{text(alert.endpoint, 200)}</code>",
+        f"Случаев: {alert.occurrences} · проект №{alert.project_id}",
+        f"Последний сбой: {alert.last_at.astimezone(MSK):%d.%m %H:%M:%S} МСК",
     ]
     if alert.retry_seconds is not None:
         lines.append(f"Retry-After: {alert.retry_seconds} с")
@@ -124,7 +117,8 @@ async def send_next_alert(
             select(TelegramRustAppAlert)
             .join(TelegramSubscription)
             .where(
-                TelegramRustAppAlert.occurrences > 0, TelegramRustAppAlert.due_at <= func.now(),
+                TelegramRustAppAlert.occurrences > 0,
+                TelegramRustAppAlert.due_at <= func.now(),
                 authorized(TelegramRustAppAlert.project_id, TelegramSubscription.chat_id, "errors"),
             )
             .order_by(TelegramRustAppAlert.due_at, TelegramRustAppAlert.last_at)
@@ -134,7 +128,7 @@ async def send_next_alert(
         if alert is None:
             return False
         try:
-            await send_message(http, token, alert.chat_id, format_rustapp_alert(alert))
+            await send_message(http, token, alert.chat_id, format_rustapp_alert(alert), html=True)
         except TelegramError as exc:
             if not exc.chat_unavailable:
                 raise

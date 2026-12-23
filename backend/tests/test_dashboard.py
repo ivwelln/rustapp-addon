@@ -388,7 +388,7 @@ async def test_dashboard_pages_have_direct_links_and_one_active_section(monkeypa
         "/players": ("players", "Игроки"),
         "/decisions": ("decisions", "Решения модерации"),
         "/rules": ("rules", "Правила модерации"),
-        "/telegram": ("telegram", "Подписчики Telegram"),
+        "/telegram": ("telegram", "Telegram · доступ и диалоги"),
     }
     base_url = "https://panel.example.com" if public else "http://127.0.0.1"
     transport = httpx2.ASGITransport(app=app)

@@ -172,6 +172,8 @@ async def test_bot_denies_legacy_groups_wrong_project_and_forged_callbacks(store
         "batch:review:4",
     ):
         assert (await callback(data)).alert == DENIED
+    rights = (await callback("rights")).view
+    assert PERMISSIONS["stats"] in rights.text and PERMISSIONS["ban"] not in rights.text
     assert (await callback("stats")).view is not None
     await command("/stop")
     assert (await callback("stats")).view is not None
@@ -378,3 +380,93 @@ async def test_concurrent_invalid_keys_count_once_each(store):
 
     results = await asyncio.gather(*(fail() for _ in range(5)))
     assert sorted(wait for _, wait in results) == [0, 0, 0, 0, 900]
+
+
+async def test_owner_contact_directory_includes_unactivated_senders(store, monkeypatch):
+    from app.core.config import TelegramSettings
+    from app.crud.telegram_access import list_contacts
+    from app.models import TelegramSubscription
+    from app.services.moderation.telegram_menu import route_update
+
+    sessions, project = store
+    cfg = TelegramSettings(_secrets_dir=None, rustapp_project_id=project)
+    secret = uuid4().hex
+    for k, v in dict(
+        dashboard_public=True,
+        dashboard_project=project,
+        dashboard_sessions=sessions,
+        dashboard_updates=DashboardUpdates(),
+        telegram_admin_token=SecretStr(secret),
+    ).items():
+        monkeypatch.setitem(app.state._state, k, v)
+    actor = project + 10**10
+
+    async def write(body, sender=actor, username="Guest_01", kind="private"):
+        profile = dict(id=sender, type=kind, first_name="Visitor", username=username)
+        async with sessions.begin() as db:
+            return await route_update(
+                db,
+                {"message": {"from": dict(id=sender, is_bot=False), "chat": profile, **body}},
+                "bot",
+                cfg,
+            )
+
+    await write({"text": "/start"}, kind="group")
+    await write({"text": "/start@otherbot"}, sender=actor + 1)
+    await write({"text": "private message not to store"})
+    async with sessions() as db:
+        assert await access(db, project, actor) is None
+        assert await db.get(TelegramSubscription, actor) is None
+        assert (await list_contacts(db, project + 1, "", 1))["total"] == 0
+    endpoint = "/api/dashboard/telegram-access"
+    origin = "https://panel.example.com"
+    headers = {"Origin": origin, "X-RustApp-Admin": secret}
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app), base_url=origin
+    ) as client:
+        data = {"action": "contacts"}
+        assert (
+            await client.put(endpoint, headers={"Origin": origin}, json=data)
+        ).status_code == 403
+
+        async def directory(query="", page=1):
+            response = await client.put(
+                endpoint, headers=headers, json={**data, "query": query, "page": page}
+            )
+            assert response.headers["cache-control"] == "no-store"
+            assert "private message not to store" not in response.text
+            return response.json()
+
+        first = await directory()
+        assert first["total"] == 1
+        row = first["items"][0]
+        assert row["telegram_id"] == str(actor) and row["name"] == "Visitor"
+        assert row["status"] == "none" and not row["subscribed"]
+        assert (await directory("@guest_01"))["items"] == [row]
+        assert not (await directory("%"))["items"]
+        snapshot = await client.get("/api/dashboard")
+        assert str(actor) not in snapshot.text and "Guest_01" not in snapshot.text
+        await write({"photo": []}, username="Renamed")
+        updated = (await directory("visitor"))["items"][0]
+        assert updated["first_seen_at"] == row["first_seen_at"]
+        assert updated["last_seen_at"] >= row["last_seen_at"] and updated["username"] == "Renamed"
+        async with sessions.begin() as db:
+            key = await issue(db, project, DISCORD, ["stats"])
+        await write({"text": key})
+        live = await directory(str(actor))
+        assert key not in str(live) and live["items"][0]["status"] == "active"
+        assert live["items"][0]["subscribed"]
+        await write({"text": "/stop"}, username=None)
+        stopped = (await directory())["items"][0]
+        assert stopped["status"] == "active" and not stopped["subscribed"]
+        assert stopped["username"] is None
+        async with sessions.begin() as db:
+            grant = await access(db, project, actor)
+            await revoke(db, project, grant.id)
+        assert (await directory())["items"][0]["status"] == "revoked"
+        for i in range(1, 26):
+            await write({"text": "/start"}, sender=actor + i)
+        recent = await directory()
+        assert recent["total"] == 26 and len(recent["items"]) == 25
+        assert recent["items"][0]["telegram_id"] == str(actor + 25)
+        assert (await directory(page=2))["items"][0]["telegram_id"] == str(actor)

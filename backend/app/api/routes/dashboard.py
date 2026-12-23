@@ -42,7 +42,7 @@ from app.models import (
     RustAppRequest,
     TelegramSubscription,
 )
-from app.models.moderation import RegistrationBatch, TelegramGrant
+from app.models.moderation import RegistrationBatch, TelegramContact, TelegramGrant
 from app.services.dashboard.batches import BatchChange, change_batch, list_batches
 from app.services.dashboard.decisions import decision_details, decision_summary
 from app.services.dashboard.roster import STEAM_AVATAR_HOSTS, online_players
@@ -101,6 +101,7 @@ async def dashboard_ready(request: Request) -> dict[str, str]:
             await db.execute(select(RegistrationBatch).limit(0))
             await db.execute(select(TelegramSubscription.username).limit(0))
             await db.execute(select(TelegramGrant.id).limit(0))
+            await db.execute(select(TelegramContact.chat_id).limit(0))
             await db.execute(select(ProjectSnapshot.project_id).limit(0))
             await db.execute(select(ProjectPlayerCount.project_id).limit(0))
     except (OSError, SQLAlchemyError):
@@ -115,7 +116,7 @@ PAGE_TITLES = {
     "players": "Игроки",
     "decisions": "Решения модерации",
     "rules": "Правила модерации",
-    "telegram": "Подписчики Telegram",
+    "telegram": "Telegram · доступ и диалоги",
 }
 
 
@@ -170,7 +171,9 @@ class ModeratorVerdict(BaseModel):
 
 class GrantRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    action: Literal["list", "issue", "revoke"]
+    action: Literal["list", "issue", "revoke", "contacts"]
+    query: str = Field(default="", max_length=100)
+    page: int = Field(default=1, ge=1, le=2**31 - 1)
     discord_id: str = Field(default="", max_length=20)
     permissions: list[str] = Field(
         default_factory=list, max_length=len(telegram_access.PERMISSIONS)
@@ -228,6 +231,8 @@ async def manage_access(request: Request, response: Response, body: GrantRequest
     result = {"permissions": telegram_access.PERMISSIONS}
     try:
         async with sessions.begin() as db:
+            if body.action == "contacts":
+                return await telegram_access.list_contacts(db, project, body.query, body.page)
             if body.action == "issue":
                 result["key"] = await telegram_access.issue(
                     db, project, body.discord_id, body.permissions

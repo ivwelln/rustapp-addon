@@ -43,7 +43,7 @@ async def publish_reply(http: httpx2.AsyncClient, token: SecretStr, reply: Reply
         http, token, reply.chat_id, reply.message_id, view.text, view.keyboard
     ):
         return
-    await send_message(http, token, reply.chat_id, view.text, keyboard=view.keyboard)
+    await send_message(http, token, reply.chat_id, view.text, keyboard=view.keyboard, html=True)
 
 
 async def register_commands(http: httpx2.AsyncClient, token: SecretStr) -> None:
@@ -110,15 +110,15 @@ async def notify_alkad_owner(http: httpx2.AsyncClient, token: SecretStr, alkad: 
     if not issue or issue.notified or loop.time() < issue.retry_at:
         return
     text = (
-        f"⚠️ ALKAD · проект {alkad.project} · сервер {alkad.server}\n"
-        f"Панель отклонила авторизацию (код {issue.status}). "
-        "Возможно, сессия истекла или изменились права доступа.\n"
-        "Карточки игроков продолжат приходить без скриншотов.\n\n"
-        "Проверьте доступ к истории, обновите секрет app_alkad_access_token на хосте "
-        "и пересоздайте контейнер telegram с compose.alkad.yaml. Не присылайте токены в чат."
+        f"<b>⚠️ ALKAD · нет доступа ({issue.status})</b>\n"
+        f"Проект {alkad.project} · сервер {alkad.server}\n\n"
+        "Карточки приходят без скриншотов. Проверьте сессию и права.\n"
+        "Обновите <code>app_alkad_access_token</code> на хосте и пересоздайте "
+        "<code>telegram</code> с <code>compose.alkad.yaml</code>.\n\n"
+        "<i>Не отправляйте токены в чат.</i>"
     )
     try:
-        await send_message(http, token, alkad.owner, text)
+        await send_message(http, token, alkad.owner, text, html=True)
     except TelegramError as exc:
         issue.retry_at = loop.time() + max(300 if exc.chat_unavailable else 60, exc.retry_after)
         logger.warning("Telegram: не удалось предупредить владельца об ALKAD | %s", exc)
