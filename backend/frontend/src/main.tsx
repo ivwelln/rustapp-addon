@@ -5,6 +5,7 @@ import { GlassStyles } from './components/liquid-glass/glass-layer'
 import { request, type Snapshot } from './api'
 import { Overview } from './Overview'
 import { Players } from './Players'
+import { RegistrationTolerance } from './RegistrationTolerance'
 import { Decisions } from './Decisions'
 import { Telegram } from './shared'
 import './glass.css'
@@ -113,6 +114,8 @@ function App() {
               <span />
               <span />
             </div>
+          ) : page === 'rules' ? (
+            <RegistrationTolerance {...props} />
           ) : page === 'players' ? (
             <Players {...props} />
           ) : page === 'decisions' ? (

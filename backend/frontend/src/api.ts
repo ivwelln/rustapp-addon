@@ -53,6 +53,7 @@ export interface Snapshot {
   ready: number
   trusted: number
   poll_seconds: number
+  p01_tolerance_seconds: number
   autoban_enabled: boolean
   storage: { players: number; kills: number }
   requests_hour: number
