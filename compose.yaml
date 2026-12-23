@@ -62,6 +62,7 @@ services:
     environment:
       APP_RUSTAPP_PROJECT_ID:
       APP_MODERATION_SERVER_ID: ${APP_MODERATION_SERVER_ID:-163}
+      APP_MODERATION_PATTERNS: ${APP_MODERATION_PATTERNS:-{}}
     ports:
       - "127.0.0.1:8000:8000"
     read_only: true
@@ -97,6 +98,7 @@ services:
     environment:
       APP_RUSTAPP_PROJECT_ID:
       APP_MODERATION_SERVER_ID: ${APP_MODERATION_SERVER_ID:-163}
+      APP_MODERATION_PATTERNS: ${APP_MODERATION_PATTERNS:-{}}
       APP_DASHBOARD_PUBLIC: "true"
   web:
     profiles: ["hosting"]

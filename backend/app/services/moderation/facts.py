@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.services.moderation.weapons import is_ranged_weapon
 
 MINUTE = 60_000
+MAX_P01_SECONDS = 3 * 24 * 60 * 60
 
 
 class Rule(BaseModel):
@@ -16,7 +17,7 @@ class Rule(BaseModel):
 
 
 class Registration(Rule):
-    tolerance_seconds: int = Field(default=60, ge=0)
+    tolerance_seconds: int = Field(default=60, ge=0, le=MAX_P01_SECONDS)
 
 
 class RecentBan(Rule):

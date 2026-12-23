@@ -21,7 +21,9 @@ from app.crud.moderation import now_ms, set_manual_whitelist
 from app.crud.moderation_control import (
     autoban_enabled,
     player_poll_seconds,
+    project_patterns,
     set_autoban,
+    set_p01_tolerance,
     set_player_poll_seconds,
 )
 from app.crud.projects import project_player_growth, project_snapshots
@@ -40,6 +42,7 @@ from app.models import (
 )
 from app.services.dashboard.decisions import decision_details, decision_summary
 from app.services.dashboard.roster import STEAM_AVATAR_HOSTS, online_players
+from app.services.moderation.facts import MAX_P01_SECONDS, Patterns
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +59,7 @@ HEADERS = {
 REMOTE_EDIT_ROUTES = {
     "/api/dashboard/autoban",
     "/api/dashboard/poll-interval",
+    "/api/dashboard/p01-tolerance",
     "/api/dashboard/players/{steam_id}/whitelist",
 }
 
@@ -87,7 +91,7 @@ async def dashboard_ready(request: Request) -> dict[str, str]:
     try:
         async with sessions() as db:
             await db.execute(select(CombatDeath.event_id).limit(0))
-            await db.execute(select(ModerationControl.poll_seconds).limit(0))
+            await db.execute(select(ModerationControl).limit(0))
             await db.execute(select(TelegramSubscription.username).limit(0))
             await db.execute(select(ProjectSnapshot.project_id).limit(0))
             await db.execute(select(ProjectPlayerCount.project_id).limit(0))
@@ -168,6 +172,12 @@ class PollIntervalSetting(BaseModel):
     seconds: int = Field(strict=True, ge=10, le=180)
 
 
+class P01ToleranceSetting(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    seconds: int = Field(strict=True, ge=0, le=MAX_P01_SECONDS)
+
+
 def verify_same_origin(request: Request) -> None:
     origin = request.headers.get("origin")
     public = public_dashboard(request)
@@ -222,6 +232,28 @@ async def update_poll_interval(
             status_code=503, detail="Не удалось сохранить интервал проверок", headers=HEADERS
         ) from None
     logger.info("Интервал проверок изменён | проект=%d интервал=%d с", project, body.seconds)
+    invalidate_public_snapshot(request)
+    return body.model_dump()
+
+
+@router.put("/api/dashboard/p01-tolerance", include_in_schema=False)
+async def update_p01_tolerance(
+    request: Request, response: Response, body: P01ToleranceSetting
+) -> dict:
+    verify_same_origin(request)
+    response.headers.update(HEADERS)
+    sessions = request.app.state.dashboard_sessions
+    if sessions is None:
+        raise HTTPException(status_code=503, detail="PostgreSQL не настроена", headers=HEADERS)
+    project = request.app.state.dashboard_project
+    try:
+        async with sessions.begin() as db:
+            await set_p01_tolerance(db, project, body.seconds)
+    except (OSError, SQLAlchemyError):
+        raise HTTPException(
+            status_code=503, detail="Не удалось сохранить допуск P01", headers=HEADERS
+        ) from None
+    logger.info("Допуск P01 изменён | проект=%d допуск=%d с", project, body.seconds)
     invalidate_public_snapshot(request)
     return body.model_dump()
 
@@ -436,6 +468,8 @@ async def query_snapshot(request: Request) -> dict:
             player_growth = await project_player_growth(db, project, now)
             enabled = await autoban_enabled(db, project)
             poll_seconds = await player_poll_seconds(db, project)
+            defaults = getattr(request.app.state, "dashboard_patterns", None) or Patterns()
+            rules = await project_patterns(db, project, defaults)
             telegram_subscribers = await dashboard_subscribers(db, public=public)
     except (OSError, SQLAlchemyError):
         raise HTTPException(
@@ -460,6 +494,7 @@ async def query_snapshot(request: Request) -> dict:
         ],
         "autoban_enabled": enabled,
         "poll_seconds": poll_seconds,
+        "p01_tolerance_seconds": rules.P01.tolerance_seconds,
         "players": roster,
         "decisions": [decision_summary(decision) for decision in decisions],
         "telegram_subscribers": telegram_subscribers,

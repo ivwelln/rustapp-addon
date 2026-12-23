@@ -9,12 +9,14 @@ from app.api.routes.health import router as health_router
 from app.core.config import DatabaseSettings
 from app.db.session import open_database_sessions
 from app.services.dashboard.updates import DashboardUpdates
+from app.services.moderation.facts import Patterns
 
 
 class DashboardSettings(DatabaseSettings):
     rustapp_project_id: int = Field(default=9867, gt=0)
     moderation_server_id: int = Field(default=163, gt=0)
     dashboard_public: bool = False
+    moderation_patterns: Patterns = Patterns()
 
 
 @asynccontextmanager
@@ -29,6 +31,7 @@ async def lifespan(app: FastAPI):
         app.state.dashboard_project = settings.rustapp_project_id
         app.state.dashboard_server = settings.moderation_server_id
         app.state.dashboard_public = settings.dashboard_public
+        app.state.dashboard_patterns = settings.moderation_patterns
         async with open_database_sessions(settings) as sessions:
             app.state.dashboard_sessions = sessions
             app.state.dashboard_updates = DashboardUpdates()

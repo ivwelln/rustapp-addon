@@ -3,6 +3,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import CollectionJob, ModerationControl
+from app.services.moderation.facts import Patterns
 
 DEFAULT_POLL_SECONDS = 150
 
@@ -56,4 +57,26 @@ async def set_player_poll_seconds(db: AsyncSession, project: int, seconds: int) 
             CollectionJob.due_at == CollectionJob.collected_at + previous * 1000,
         )
         .values(due_at=CollectionJob.collected_at + seconds * 1000)
+    )
+
+
+async def project_patterns(db: AsyncSession, project: int, defaults: Patterns) -> Patterns:
+    seconds = await db.scalar(
+        select(ModerationControl.p01_tolerance_seconds).where(
+            ModerationControl.project_id == project
+        )
+    )
+    if seconds is None or seconds == defaults.P01.tolerance_seconds:
+        return defaults
+    registration = defaults.P01.model_copy(update={"tolerance_seconds": seconds})
+    return defaults.model_copy(update={"P01": registration})
+
+
+async def set_p01_tolerance(db: AsyncSession, project: int, seconds: int) -> None:
+    statement = insert(ModerationControl).values(project_id=project, p01_tolerance_seconds=seconds)
+    await db.execute(
+        statement.on_conflict_do_update(
+            index_elements=[ModerationControl.project_id],
+            set_={"p01_tolerance_seconds": statement.excluded.p01_tolerance_seconds},
+        )
     )
