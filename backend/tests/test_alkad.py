@@ -37,7 +37,7 @@ def batch(items, status=200):
     )
 
 
-async def test_history_filters_and_caches_only_three_latest_for_exact_player(caplog):
+async def test_history_filters_and_caches_only_six_latest_for_exact_player(caplog):
     calls = []
 
     def respond(request):
@@ -59,6 +59,9 @@ async def test_history_filters_and_caches_only_three_latest_for_exact_player(cap
                     item("new", 3),
                     item("middle", 4),
                     item("last", 5),
+                    item("sixth", 8),
+                    item("fourth", 6),
+                    item("fifth", 7),
                     item("future", -10),
                     None,
                     {},
@@ -86,9 +89,16 @@ async def test_history_filters_and_caches_only_three_latest_for_exact_player(cap
         api = Alkad.configured(http, settings())
         assert not await api.screenshots(SID + "&x")
         result = await api.screenshots(SID)
-        assert [x.content[3:] for x in result] == [b"/new", b"/middle", b"/last"]
+        assert [x.content[3:] for x in result] == [
+            b"/new",
+            b"/middle",
+            b"/last",
+            b"/fourth",
+            b"/fifth",
+            b"/sixth",
+        ]
         assert await api.screenshots(SID) == result
-    assert len(calls) == 4
+    assert len(calls) == 7
     assert "hidden" not in caplog.text and "test-key" not in caplog.text
 
 

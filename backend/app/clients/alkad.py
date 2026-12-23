@@ -14,6 +14,7 @@ from app.core.config import TelegramSettings
 
 logger = logging.getLogger(__name__)
 PANEL = "panel.alkad.org"
+MAX_SCREENSHOTS = 6
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 FETCH_SECONDS = 5
 
@@ -78,7 +79,7 @@ def history(payload: object, sid: str, host: str) -> list[tuple[datetime, httpx2
     unique = {}
     for taken, url in selected:
         unique.setdefault(url, taken)
-        if len(unique) == 3:
+        if len(unique) == MAX_SCREENSHOTS:
             break
     return [(taken, url) for url, taken in unique.items()]
 

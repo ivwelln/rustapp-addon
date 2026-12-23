@@ -353,6 +353,8 @@ async def test_registration_card_needs_no_kills_and_is_deduplicated(store):
         "no-right",
         "other-project",
         "other-server",
+        "six",
+        "five",
         "empty",
         "alkad-failed",
         "upload-failed",
@@ -386,7 +388,7 @@ async def test_alkad_delivery(store, case):
             )
         )
     calls = []
-    count = 1 if case == "registration" else 2
+    count = {"registration": 1, "six": 6, "five": 5}.get(case, 2)
 
     def respond(request):
         path = request.url.path.split("/")[-1]
@@ -429,8 +431,8 @@ async def test_alkad_delivery(store, case):
         assert b'"message_id": 42' in data and SID.encode() in data
         assert b'name="protect_content"\r\n\r\ntrue' in data
         assert data.count(b"\xff\xd8\xffpic") == count
-        if count == 2:
-            assert b"attach://photo0" in data and b"attach://photo1" in data
+        if count > 1:
+            assert all(f"attach://photo{i}".encode() in data for i in range(count))
         if case == "upload-failed":
             return httpx2.Response(400)
         return httpx2.Response(200, json={"ok": True, "result": []})
@@ -453,5 +455,5 @@ async def test_alkad_delivery(store, case):
     elif case == "registration":
         assert calls == ["batch", "pic0", "sendMessage", "sendPhoto"]
     else:
-        assert calls[0] == "batch" and sorted(calls[1:3]) == ["pic0", "pic1"]
-        assert calls[3:] == ["sendMessage", "sendMediaGroup"]
+        assert calls[0] == "batch" and sorted(calls[1:-2]) == [f"pic{i}" for i in range(count)]
+        assert calls[-2:] == ["sendMessage", "sendMediaGroup"]
