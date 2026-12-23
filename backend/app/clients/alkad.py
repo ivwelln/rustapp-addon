@@ -19,6 +19,15 @@ PANEL = "panel.alkad.org"
 MAX_SCREENSHOTS = 6
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 FETCH_SECONDS = 5
+SESSION_CHECK_SECONDS = 15 * 60
+AUTH_ERRORS = (401, 403, 419)
+
+
+@dataclass
+class SessionFailure:
+    status: int
+    notified: bool = False
+    retry_at: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -40,11 +49,14 @@ async def bounded(response: httpx2.Response, limit: int) -> bytes:
     return bytes(body)
 
 
-def history(payload: object, sid: str, host: str) -> list[tuple[datetime, httpx2.URL]]:
+def history_items(payload: object) -> tuple[int, list]:
     results = payload.get("results") if isinstance(payload, dict) else None
     if not isinstance(results, list):
         raise ValueError("batch")
     result = next((r for r in results if isinstance(r, dict) and r.get("id") == "0"), {})
+    status = result.get("status")
+    if type(status) is int and status != 200:
+        return status, []
     data = result.get("data")
     if (
         result.get("status") != 200
@@ -52,9 +64,13 @@ def history(payload: object, sid: str, host: str) -> list[tuple[datetime, httpx2
         or not isinstance(data.get("items"), list)
     ):
         raise ValueError("history")
+    return 200, data["items"]
+
+
+def history(items: list, sid: str, host: str) -> list[tuple[datetime, httpx2.URL]]:
     now = datetime.now(UTC)
     selected = []
-    for item in data["items"]:
+    for item in items:
         if not isinstance(item, dict) or str(item.get("steam_id")) != sid:
             continue
         try:
@@ -164,6 +180,9 @@ class Alkad:
         server = settings.alkad_server_uuid
         self.endpoint = f"https://{PANEL}/api/client/servers/{server}/screen/batch"
         self.host = settings.alkad_image_host.strip().lower()
+        self.owner = settings.alkad_owner_chat_id
+        self.failure: SessionFailure | None = None
+        self.next_check = 0.0
         self.cooldown = 0.0
         self.cache: dict[str, tuple[Screenshot, ...]] = {}
 
@@ -189,15 +208,23 @@ class Alkad:
             return None
         return cls(http, SecretStr(raw), settings)
 
-    async def screenshots(self, sid: str, *, refresh: bool = False) -> tuple[Screenshot, ...]:
+    def _rejected(self, status: int, delay: int = 0) -> None:
+        if status in AUTH_ERRORS:
+            if self.failure is None:
+                self.failure = SessionFailure(status)
+            delay = max(delay, 300)
+        self.cooldown = asyncio.get_running_loop().time() + max(delay, 60)
+        logger.warning("ALKAD: история недоступна, статус %d", status)
+
+    async def check_session(self) -> None:
+        # Ordinary history requests already verify both the cookie and the CSRF token.
+        now = asyncio.get_running_loop().time()
+        if self.owner and now >= max(self.cooldown, self.next_check):
+            await self._history("history/screenshots?", now + FETCH_SECONDS)
+
+    async def _history(self, path: str, deadline: float) -> list | None:
         loop = asyncio.get_running_loop()
-        if not is_player(sid) or loop.time() < self.cooldown:
-            return ()
-        if not refresh and sid in self.cache:
-            return self.cache[sid]
-        # One short-lived entry for consecutive recipients of the same card.
-        self.cache.clear()
-        deadline = loop.time() + FETCH_SECONDS
+        self.next_check = loop.time() + SESSION_CHECK_SECONDS
         try:
             async with asyncio.timeout_at(deadline):
                 headers = (
@@ -210,23 +237,26 @@ class Alkad:
                     self.endpoint,
                     follow_redirects=False,
                     headers={"Accept": "application/json", **headers},
-                    json={"requests": [{"id": "0", "path": f"history/screenshots?steam_id={sid}"}]},
+                    json={"requests": [{"id": "0", "path": path}]},
                 ) as response:
+                    if response.is_redirect and "/login" in response.headers.get("location", ""):
+                        self._rejected(401)
+                        return None
                     payload = json.loads(await bounded(response, 1024 * 1024))
+                    status, items = history_items(payload)
+                    if status != 200:
+                        self._rejected(status)
+                        return None
                     if isinstance(self.token, PanelSession):
                         self.token = self.token.rotated(response)
-                links = history(payload, sid, self.host)
-            # A single slow download must not discard the rest of the album.
-            images = await asyncio.gather(
-                *(download(self.http, at, url, deadline) for at, url in links)
-            )
+                    self.failure = None
+                    return items
         except httpx2.HTTPStatusError as exc:
             status = exc.response.status_code
             retry = exc.response.headers.get("retry-after", "")
             delay = int(retry) if retry.isdecimal() and len(retry) < 7 else 0
-            self.cooldown = loop.time() + max(delay, 300 if status in (401, 403, 419) else 60)
-            logger.warning("ALKAD: история недоступна, HTTP %d", status)
-            return ()
+            self._rejected(status, delay)
+            return None
         except (
             httpx2.HTTPError,
             httpx2.InvalidURL,
@@ -235,8 +265,27 @@ class Alkad:
             RecursionError,
         ) as exc:
             self.cooldown = loop.time() + 30
+            self.next_check = loop.time() + 60
             logger.warning("ALKAD: история недоступна (%s)", type(exc).__name__)
+            return None
+
+    async def screenshots(self, sid: str, *, refresh: bool = False) -> tuple[Screenshot, ...]:
+        loop = asyncio.get_running_loop()
+        if not is_player(sid) or loop.time() < self.cooldown:
             return ()
+        if not refresh and sid in self.cache:
+            return self.cache[sid]
+        # One short-lived entry for consecutive recipients of the same card.
+        self.cache.clear()
+        deadline = loop.time() + FETCH_SECONDS
+        items = await self._history(f"history/screenshots?steam_id={sid}", deadline)
+        if items is None:
+            return ()
+        links = history(items, sid, self.host)
+        # A single slow download must not discard the rest of the album.
+        images = await asyncio.gather(
+            *(download(self.http, at, url, deadline) for at, url in links)
+        )
         self.cache = {sid: tuple(img for img in images if img)}
         loop.call_later(30, self.cache.clear)
         return self.cache[sid]

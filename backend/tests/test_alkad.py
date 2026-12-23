@@ -246,3 +246,89 @@ async def test_one_slow_download_does_not_discard_finished_images(monkeypatch):
         assert cancelled.is_set()
         assert [x.content[3:] for x in result] == [b"/first", b"/last"]
         assert api.cooldown == 0
+
+
+@pytest.mark.parametrize("status", [401, 403, 419, "inner", "redirect", 429, 500, "timeout"])
+async def test_owner_session_alerts_are_deduplicated_until_recovery(status):
+    from pydantic import SecretStr
+
+    from app.workers.notify_telegram import notify_alkad_owner
+
+    cfg = settings().model_copy(update={"alkad_owner_chat_id": 12345678901})
+    deliveries = []
+    checks = []
+    recovered = False
+
+    def respond(request):
+        data = json.loads(request.content)
+        if request.url.host == "api.telegram.org":
+            assert data["chat_id"] == 12345678901
+            assert "ALKAD" in data["text"] and "test-key" not in data["text"]
+            assert "authorization" not in request.headers and "cookie" not in request.headers
+            deliveries.append(data)
+            return httpx2.Response(200, json={"ok": True, "result": {"message_id": 7}})
+        checks.append(data["requests"][0]["path"])
+        if recovered:
+            return batch([item("no-download")])
+        if status == "inner":
+            return batch([], 403)
+        if status == "redirect":
+            return httpx2.Response(302, headers={"Location": "/auth/login"})
+        if status == "timeout":
+            raise httpx2.ReadTimeout("test-key")
+        return httpx2.Response(status, content=b"test-key")
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
+        api = Alkad.configured(http, cfg)
+        token = SecretStr("test")
+        await notify_alkad_owner(http, token, api)
+        await notify_alkad_owner(http, token, api)
+        assert checks == ["history/screenshots?"]
+        if status in (429, 500, "timeout"):
+            assert not deliveries
+            return
+        assert len(deliveries) == 1
+        api.cooldown = 0
+        await api.screenshots(SID)
+        await notify_alkad_owner(http, token, api)
+        assert len(deliveries) == 1
+        recovered = True
+        api.next_check = api.cooldown = 0
+        await notify_alkad_owner(http, token, api)
+        assert api.failure is None
+        recovered = False
+        await api.screenshots(SID)
+        await notify_alkad_owner(http, token, api)
+        assert len(deliveries) == 2
+
+
+async def test_owner_alert_delivery_retries_without_polling_alkad_again():
+    from pydantic import SecretStr
+
+    from app.workers.notify_telegram import notify_alkad_owner
+
+    requests = []
+
+    def respond(request):
+        requests.append(request.url.host)
+        if request.url.host == "panel.alkad.org":
+            return httpx2.Response(419)
+        if len(requests) == 2:
+            return httpx2.Response(429, json={"parameters": {"retry_after": 180}})
+        return httpx2.Response(200, json={"ok": True, "result": {"message_id": 7}})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
+        api = Alkad.configured(http, settings())
+        token = SecretStr("test")
+        await notify_alkad_owner(http, token, api)
+        assert not requests
+        api.owner = 12345
+        now = asyncio.get_running_loop().time()
+        await notify_alkad_owner(http, token, api)
+        assert api.failure.retry_at >= now + 180
+        await notify_alkad_owner(http, token, api)
+        assert len(requests) == 2
+        api.failure.retry_at = 0
+        await notify_alkad_owner(http, token, api)
+        assert api.failure.notified
+        assert requests == ["panel.alkad.org", "api.telegram.org", "api.telegram.org"]

@@ -101,6 +101,31 @@ async def listen(
                 await asyncio.sleep(exc.retry_after)
 
 
+async def notify_alkad_owner(http: httpx2.AsyncClient, token: SecretStr, alkad: Alkad) -> None:
+    if not alkad.owner:
+        return
+    await alkad.check_session()
+    issue = alkad.failure
+    loop = asyncio.get_running_loop()
+    if not issue or issue.notified or loop.time() < issue.retry_at:
+        return
+    text = (
+        f"⚠️ ALKAD · проект {alkad.project} · сервер {alkad.server}\n"
+        f"Панель отклонила авторизацию (код {issue.status}). "
+        "Возможно, сессия истекла или изменились права доступа.\n"
+        "Карточки игроков продолжат приходить без скриншотов.\n\n"
+        "Проверьте доступ к истории, обновите секрет app_alkad_access_token на хосте "
+        "и пересоздайте контейнер telegram с compose.alkad.yaml. Не присылайте токены в чат."
+    )
+    try:
+        await send_message(http, token, alkad.owner, text)
+    except TelegramError as exc:
+        issue.retry_at = loop.time() + max(300 if exc.chat_unavailable else 60, exc.retry_after)
+        logger.warning("Telegram: не удалось предупредить владельца об ALKAD | %s", exc)
+    else:
+        issue.notified = True
+
+
 async def dispatch(
     sessions: async_sessionmaker[AsyncSession],
     http: httpx2.AsyncClient,
@@ -116,6 +141,7 @@ async def dispatch(
             alerted = await send_next_alert(sessions, http, token)
             if refreshes:
                 await refreshes.send_next(sessions, http, token)
+                await notify_alkad_owner(http, token, refreshes.alkad)
         except (OSError, SQLAlchemyError) as exc:
             logger.warning("Telegram: очередь недоступна | %s", type(exc).__name__)
             await asyncio.sleep(5)
