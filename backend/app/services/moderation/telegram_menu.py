@@ -21,6 +21,7 @@ from app.crud.projects import project_player_growth
 from app.models import Decision, RustAppRequest
 from app.services.dashboard.decisions import decision_details
 from app.services.moderation.kd_alerts import request_action
+from app.services.moderation.registration_alerts import handle_batch
 from app.services.moderation.subscriptions import handle_subscription
 
 logger = logging.getLogger(__name__)
@@ -309,6 +310,10 @@ async def route_update(
         message_id, action = message.get("message_id"), callback.get("data")
         if type(message_id) is not int or message_id <= 0 or not isinstance(action, str):
             return Reply(query_id=query_id, alert="Эта кнопка устарела. Откройте /menu.")
+        batch = re.fullmatch(r"batch:(review|observe|ignored):([1-9][0-9]{0,18})", action)
+        if batch and int(batch[2]) <= 2**63 - 1:
+            text = await handle_batch(db, project, actor, message_id, int(batch[2]), batch[1])
+            return Reply(query_id=query_id, alert=text)
         kd = re.fullmatch(r"kd:(ban|allow):([1-9][0-9]{0,18})", action)
         if kd and int(kd[2]) <= 2**63 - 1:
             text = await request_action(db, project, actor, message_id, int(kd[2]), kd[1])
