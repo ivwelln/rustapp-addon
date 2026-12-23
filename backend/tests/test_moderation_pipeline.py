@@ -159,6 +159,8 @@ async def test_unknown_afk_player_gets_only_targeted_profile_and_bounded_retry()
         "p04_after_combat_kd_blocker",
         "p13_whitelisted_victim",
         "p17_bow",
+        "p18_returning",
+        "p18_date_missing",
     ],
 )
 async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
@@ -209,6 +211,9 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
         )
         for event_number in range(1, 5 if outcome in {"p09_kd_losing", "p09_melee_tools"} else 4)
     ]
+    if outcome.startswith("p18_"):
+        profile.update(created_at=start - 86_400_000, steam_data={"signed_at": 1549832399000})
+        feed = []
     if outcome == "p17_bow":
         feed = [{**feed[0], "weapon": "bow.hunting", "distance": 50.1, "kill_bone": "chest"}]
     if outcome == "p09_melee_tools":
@@ -500,6 +505,38 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
                 async with sessions() as db:
                     assert (await db.scalar(query)).state == "recorded"
                 assert not submitted
+                return
+            if outcome.startswith("p18_"):
+                before_delivery = True
+                requests.clear()
+                query = select(Decision).where(Decision.project_id == project)
+                async with sessions.begin() as db:
+                    row = await db.scalar(query)
+                    assert row.primary_pattern == "P18" and row.state == "pending"
+                    if outcome == "p18_date_missing":
+                        profile["steam_data"] = {}
+                        cache = await db.get(PlayerPlaytime, (project, sid))
+                        cache.live_checked_at = now - 11_000
+                if outcome == "p18_date_missing":
+                    await deliver(sessions, client, project, settings)
+                    async with sessions() as db:
+                        row = await db.scalar(query)
+                        assert row.state == "cancelled"
+                        assert row.eligibility["outcome"] == "profile_changed"
+                    assert not submitted
+                    return
+                with pytest.raises(RustAppTimeoutError):
+                    await deliver(sessions, client, project, settings)
+                assert f"/players/{sid}/kill-feed" not in requests
+                assert len(submitted) == 1 and submitted[0]["reason"] == "Чит"
+                comment = submitted[0]["comment"]
+                assert ":P18 | Признак авторега" in comment
+                assert "10.02.2019 23:59:59 МСК" in comment and "06–10.02.2019" in comment
+                async with sessions.begin() as db:
+                    await reconcile(db, client, project, 163)
+                    await sync_bans(db, client, project)
+                    assert (await db.scalar(query)).state == "confirmed"
+                    assert not (await db.get(ReferenceBan, (project, 789))).eligible
                 return
             if outcome == "p17_bow":
                 before_delivery = True

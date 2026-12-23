@@ -419,3 +419,42 @@ def test_p17_single_bow_kill_strict_distance_and_current_session(weapon):
         assert not evaluate(replace(ctx, kills=(other,)), rules, entry=False)
         result['P17']['evidence']['kills'] = [other.model_dump()]
         assert not current_match('P17', result['P17'], rules)
+
+
+@pytest.mark.parametrize(
+    ('signed_at', 'expected'),
+    [
+        (None, False),
+        (1549400400, False),  # Seconds instead of RustApp milliseconds.
+        (1549400399999, False),
+        (1549400400000, True),  # 2019-02-06 00:00:00 MSK
+        (1549832399999, True),  # 2019-02-10 23:59:59.999 MSK
+        (1549832400000, False),
+    ],
+)
+def test_autoregistration_window(signed_at, expected):
+    ctx = replace(example(), signed_at=signed_at, first_join=False, private_without_date=False)
+    rules = Patterns.model_validate({'P01': {'tolerance_seconds': 259200}})
+    result = evaluate(ctx, rules, entry=True)
+    assert bool(result) is expected
+    assert not evaluate(ctx, rules, entry=False)
+    if expected:
+        assert outcome(result) == ('P18', 'ban')
+        assert 'P18' not in KILL_PATTERNS
+        assert current_match('P18', result['P18'], rules)
+        assert result['P18']['evidence'] == {'signed_at': signed_at}
+        result['P18']['evidence']['signed_at'] = 1549832400000
+        assert not current_match('P18', result['P18'], rules)
+
+
+def test_autoregistration_does_not_enable_first_join_rules_on_reconnect():
+    signed_at = 1549400400000
+    prior = Ban(7, 'other', START - 1, signed_at, 163, True)
+    ctx = replace(example(), signed_at=signed_at, bans=(prior,))
+    assert outcome(evaluate(ctx, Patterns(), entry=True)) == ('P18', 'ban')
+    returning = replace(ctx, first_join=False)
+    assert set(evaluate(returning, Patterns(), entry=True)) == {'P18'}
+    licensed = replace(ctx, session=ctx.session.model_copy(update={'is_license': True}))
+    assert not evaluate(licensed, Patterns(), entry=True)
+    off = Patterns.model_validate({'P18': {'action':'off'}})
+    assert not evaluate(returning, off, entry=True)

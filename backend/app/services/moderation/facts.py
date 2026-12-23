@@ -138,6 +138,7 @@ class Patterns(BaseModel):
     P15: RepeatedHeadshotRatio = RepeatedHeadshotRatio()
     P16: LongRangeHeadshotSeries = LongRangeHeadshotSeries()
     P17: BowKill = BowKill()
+    P18: Rule = Rule()
 
 
 class Kill(BaseModel):
