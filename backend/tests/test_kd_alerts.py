@@ -343,3 +343,246 @@ async def test_registration_card_needs_no_kills_and_is_deduplicated(store):
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(telegram)) as http:
         assert await send_next_card(sessions, http, SecretStr("test"))
         assert not await send_next_card(sessions, http, SecretStr("test"))
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "registration",
+        "kd",
+        "no-right",
+        "other-project",
+        "other-server",
+        "six",
+        "five",
+        "empty",
+        "alkad-failed",
+        "upload-failed",
+        "reply",
+    ],
+)
+async def test_alkad_delivery(store, case):
+    from datetime import UTC, datetime
+
+    from app.clients.alkad import Alkad
+    from app.core.config import TelegramSettings
+    from app.models.moderation import TelegramGrant
+
+    sessions, project, chat = store
+    async with sessions.begin() as db:
+        if case == "no-right":
+            grant = await db.scalar(select(TelegramGrant).where(TelegramGrant.chat_id == chat))
+            grant.permissions = ["cards"]
+        db.add(
+            Notice(
+                project_id=project,
+                server_id=163,
+                steam_id=SID,
+                chat_id=chat,
+                created_at=now_ms(),
+                connected_at=now_ms() - 30000,
+                card="test",
+                kind="registration" if case == "registration" else "kd",
+                message_id=42 if case == "reply" else None,
+                reply="ok" if case == "reply" else None,
+            )
+        )
+    calls = []
+    count = {"registration": 1, "six": 6, "five": 5}.get(case, 2)
+
+    def respond(request):
+        path = request.url.path.split("/")[-1]
+        calls.append(path)
+        if path == "batch":
+            if case == "alkad-failed":
+                return httpx2.Response(403)
+            items = [
+                dict(
+                    steam_id=SID,
+                    created_at=datetime.now(UTC).isoformat(),
+                    url=f"https://panel.alkad.org/pic{i}?signature=secret",
+                )
+                for i in range(count)
+            ]
+            return httpx2.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "0",
+                            "status": 200,
+                            "data": {"items": [] if case == "empty" else items},
+                        }
+                    ]
+                },
+            )
+        if path.startswith("pic"):
+            return httpx2.Response(200, content=b"\xff\xd8\xff" + path.encode())
+        assert request.url.host == "api.telegram.org"
+        if path == "sendMessage":
+            payload = json.loads(request.content)
+            assert payload["chat_id"] == chat
+            if case != "reply":
+                keys = payload["reply_markup"]["inline_keyboard"]
+                assert keys[0][0]["url"].endswith(SID)
+                buttons = [b for row in keys for b in row if "Обновить скриншоты" in b["text"]]
+                if case in ("no-right", "other-project", "other-server"):
+                    assert not buttons
+                else:
+                    assert buttons[0]["callback_data"].startswith("kd:shots:")
+            return httpx2.Response(200, json={"ok": True, "result": {"message_id": 42}})
+        assert request.headers["content-type"].startswith("multipart/form-data;")
+        data = request.content
+        assert b"signature" not in data and b"alkad-key" not in data
+        assert b'"message_id": 42' in data and SID.encode() in data
+        assert b'name="protect_content"\r\n\r\ntrue' in data
+        assert data.count(b"\xff\xd8\xffpic") == count
+        if count > 1:
+            assert all(f"attach://photo{i}".encode() in data for i in range(count))
+        if case == "upload-failed":
+            return httpx2.Response(400)
+        return httpx2.Response(200, json={"ok": True, "result": []})
+
+    cfg = TelegramSettings(
+        _secrets_dir=None,
+        alkad_access_token="alkad-key",
+        alkad_server_uuid=uuid4(),
+        rustapp_project_id=project + int(case == "other-project"),
+        moderation_server_id=164 if case == "other-server" else 163,
+    )
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
+        api = Alkad.configured(http, cfg)
+        assert await send_next_card(sessions, http, SecretStr("test"), api)
+        assert not await send_next_card(sessions, http, SecretStr("test"), api)
+    if case in ("no-right", "other-project", "other-server", "reply"):
+        assert calls == ["sendMessage"]
+    elif case in ("alkad-failed", "empty"):
+        assert calls == ["batch", "sendMessage"]
+    elif case == "registration":
+        assert calls == ["batch", "pic0", "sendMessage", "sendPhoto"]
+    else:
+        assert calls[0] == "batch" and sorted(calls[1:-2]) == [f"pic{i}" for i in range(count)]
+        assert calls[-2:] == ["sendMessage", "sendMediaGroup"]
+
+
+@pytest.mark.parametrize("case", ["ok", "empty", "expired", "denied", "revoked", "stop"])
+async def test_manual_screenshot_refresh(store, case):
+    from datetime import UTC, datetime
+
+    from app.clients.alkad import Alkad
+    from app.core.config import TelegramSettings
+    from app.models.moderation import TelegramGrant
+    from app.services.moderation.kd_alerts import ScreenshotRefreshes
+    from app.services.moderation.telegram_menu import route_update
+
+    sessions, project, chat = store
+    cfg = TelegramSettings(
+        _secrets_dir=None,
+        alkad_access_token="api-test",
+        alkad_server_uuid=uuid4(),
+        rustapp_project_id=project,
+    )
+    async with sessions.begin() as db:
+        if case == "denied":
+            grant = await db.scalar(select(TelegramGrant).where(TelegramGrant.chat_id == chat))
+            grant.permissions = ["cards"]
+        card = Notice(
+            project_id=project,
+            server_id=163,
+            steam_id=SID,
+            chat_id=chat,
+            created_at=now_ms() - (86400000 if case == "expired" else 0),
+            connected_at=now_ms() - 90000,
+            card="alert",
+            message_id=77,
+        )
+        db.add(card)
+        await db.flush()
+        key = card.id
+
+    async def click(msg=77, sender=chat):
+        async with sessions.begin() as db:
+            reply = await route_update(
+                db,
+                {
+                    "callback_query": {
+                        "id": "query",
+                        "from": {"id": sender, "is_bot": False},
+                        "message": {"chat": {"id": sender, "type": "private"}, "message_id": msg},
+                        "data": f"kd:shots:{key}",
+                    }
+                },
+                "bot",
+                cfg,
+                queue,
+            )
+            assert reply.query_id == "query" and reply.view is None
+            return reply.alert
+
+    calls = []
+
+    async def respond(request):
+        path = request.url.path.split("/")[-1]
+        calls.append(path)
+        if path == "batch":
+            assert json.loads(request.content)["requests"][0]["path"].endswith(SID)
+            items = (
+                []
+                if case == "empty"
+                else [
+                    dict(
+                        steam_id=SID,
+                        created_at=datetime.now(UTC).isoformat(),
+                        url="https://panel.alkad.org/pic",
+                    )
+                ]
+            )
+            return httpx2.Response(
+                200, json={"results": [{"id": "0", "status": 200, "data": {"items": items}}]}
+            )
+        if path == "pic":
+            if case == "stop":
+                async with sessions.begin() as db:
+                    await unsubscribe(db, chat)
+            return httpx2.Response(200, content=b"\xff\xd8\xffnew")
+        if path == "sendPhoto":
+            assert b"\xff\xd8\xffnew" in request.content and b'"message_id": 77' in request.content
+        else:
+            payload = json.loads(request.content)
+            assert (
+                payload["reply_parameters"] == {"message_id": 77}
+                and "Нет доступных" in payload["text"]
+            )
+        return httpx2.Response(200, json={"ok": True, "result": {"message_id": 78}})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
+        api = Alkad.configured(http, cfg)
+        api.cache[SID] = ()
+        queue = ScreenshotRefreshes(api)
+        assert "активация" in await click(sender=chat + 1)
+        if case == "denied":
+            assert "недоступно" in await click()
+            assert not queue.pending
+            return
+        assert "устарела" in await click(msg=78)
+        if case == "expired":
+            assert "устарела" in await click()
+            assert not queue.pending
+            return
+        assert "Запрашиваю" in await click()
+        assert "30 секунд" in await click()
+        if case == "revoked":
+            async with sessions.begin() as db:
+                grant = await db.scalar(select(TelegramGrant).where(TelegramGrant.chat_id == chat))
+                grant.revoked_at = datetime.now(UTC)
+        await queue.send_next(sessions, http, SecretStr("test"))
+        assert not queue.pending
+    assert (
+        calls
+        == {
+            "ok": ["batch", "pic", "sendPhoto"],
+            "empty": ["batch", "sendMessage"],
+            "revoked": [],
+            "stop": ["batch", "pic"],
+        }[case]
+    )

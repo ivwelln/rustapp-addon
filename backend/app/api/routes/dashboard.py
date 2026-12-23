@@ -172,7 +172,9 @@ class GrantRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     action: Literal["list", "issue", "revoke"]
     discord_id: str = Field(default="", max_length=20)
-    permissions: list[str] = Field(default_factory=list, max_length=10)
+    permissions: list[str] = Field(
+        default_factory=list, max_length=len(telegram_access.PERMISSIONS)
+    )
     id: int | None = Field(default=None, gt=0, le=2**63 - 1)
 
 

@@ -1,4 +1,5 @@
 from functools import lru_cache
+from uuid import UUID
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -64,3 +65,8 @@ class TelegramSettings(BaseSettings):
 
     telegram_bot_token: SecretStr | None = Field(default=None, min_length=1)
     rustapp_project_id: int = Field(default=9867, gt=0)
+    moderation_server_id: int = Field(default=163, gt=0)
+    alkad_access_token: SecretStr | None = None
+    alkad_server_uuid: UUID | None = None
+    alkad_owner_chat_id: int | None = Field(default=None, gt=0, lt=2**63)
+    alkad_image_host: str = "tirify-gateway-player-game-telemetry-prod-apps-k3s.tirify.com"

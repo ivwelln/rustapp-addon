@@ -29,6 +29,7 @@ PERMISSIONS = {
     "notifications": "Уведомления о блокировках",
     "errors": "Сбои и ограничения RustApp",
     "cards": "Карточки K/D и авторега",
+    "screenshots": "Скриншоты ALKAD к карточкам игроков",
     "whitelist": "Добавление в белый список",
     "ban": "Ручная бессрочная блокировка за чит",
     "batches": "Проверка серий P20 и добавление в P19",
@@ -70,8 +71,8 @@ async def issue(db: AsyncSession, project: int, discord: str, permissions: list[
     rights = set(permissions)
     if not rights or not rights <= PERMISSIONS.keys():
         raise ValueError("Выберите права из списка.")
-    if rights & {"ban", "whitelist"} and "cards" not in rights:
-        raise ValueError("Для действий с игроками нужны карточки.")
+    if rights & {"ban", "whitelist", "screenshots"} and "cards" not in rights:
+        raise ValueError("Для действий и скриншотов нужны карточки игроков.")
     if "ban" in rights and "notifications" not in rights:
         raise ValueError("Для ручных банов нужны уведомления о блокировках.")
     old = await db.scalar(

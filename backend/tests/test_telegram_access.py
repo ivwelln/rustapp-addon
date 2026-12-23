@@ -8,7 +8,7 @@ from pydantic import SecretStr
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.crud.telegram_access import access, activate, issue, revoke
+from app.crud.telegram_access import PERMISSIONS, access, activate, issue, revoke
 from app.main import app
 from app.models.moderation import TelegramGrant
 from app.services.dashboard.updates import DashboardUpdates
@@ -67,11 +67,12 @@ async def test_only_owner_can_manage_invitations(store, monkeypatch):
             (DISCORD, []),
             (DISCORD, ["ban"]),
             (DISCORD, ["root"]),
+            (DISCORD, ["screenshots"]),
         ]:
             assert (
                 await change("issue", discord_id=discord, permissions=permissions)
             ).status_code == 422
-        result = await change("issue", discord_id=DISCORD, permissions=["stats"])
+        result = await change("issue", discord_id=DISCORD, permissions=list(PERMISSIONS))
         assert result.headers["cache-control"] == "no-store"
         key = result.json()["key"]
         assert key.startswith(f"rp{project}_")
@@ -79,6 +80,7 @@ async def test_only_owner_can_manage_invitations(store, monkeypatch):
         listing = await change()
         assert key not in listing.text and "digest" not in listing.text
         (row,) = listing.json()["grants"]
+        assert set(row["permissions"]) == set(PERMISSIONS)
         assert row["discord_id"] == DISCORD and row["status"] == "pending"
         snapshot = await client.get("/api/dashboard")
         assert (

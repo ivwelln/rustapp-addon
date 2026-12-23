@@ -1,0 +1,14 @@
+# Optional: use alongside compose.yaml only when the ALKAD secret is installed.
+services:
+  telegram:
+    environment:
+      APP_MODERATION_SERVER_ID: ${APP_MODERATION_SERVER_ID:-163}
+      APP_ALKAD_SERVER_UUID: ${APP_ALKAD_SERVER_UUID:?Set the ALKAD server UUID}
+      APP_ALKAD_OWNER_CHAT_ID:
+      APP_ALKAD_IMAGE_HOST:
+    secrets:
+      - app_alkad_access_token
+
+secrets:
+  app_alkad_access_token:
+    file: ./secrets/app_alkad_access_token
