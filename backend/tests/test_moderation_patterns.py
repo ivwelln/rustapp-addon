@@ -475,3 +475,11 @@ def test_p01_trial_cannot_supply_a_recent_ban_to_p02():
         old = Ban(2, 'old', START - 35 * 24 * 60 * MINUTE, 12345, 163, True)
         actual = evaluate(replace(facts, bans=(recent, old)), rules, entry=True)
         assert set(actual) == {'P01'} and actual['P01']['evidence']['bans'][0]['id'] == 2
+
+
+
+def test_registration_does_not_suppress_independent_bans():
+    legacy = {"settings": {"action": "ban"}}
+    for code in ("P01", "P02", "P18", "P19"):
+        assert outcome({code: legacy}) == (code, "review")
+        assert outcome({code: legacy, "P17": legacy}) == ("P17", "ban")
