@@ -3,7 +3,7 @@ https://{$DASHBOARD_DOMAIN} {
 		header Referrer-Policy no-referrer
 		@editor {
 			method PUT
-			path /api/dashboard/autoban /api/dashboard/poll-interval /api/dashboard/p01-tolerance /api/dashboard/registration-batches /api/dashboard/players/*/whitelist
+			path /api/dashboard/autoban /api/dashboard/poll-interval /api/dashboard/p01-tolerance /api/dashboard/registration-batches /api/dashboard/telegram-access /api/dashboard/players/*/whitelist
 		}
 		reverse_proxy @editor public-api:8000
 		@write not method GET HEAD

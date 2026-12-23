@@ -2,7 +2,7 @@ import asyncio
 from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
-from pydantic import Field, ValidationError
+from pydantic import Field, SecretStr, ValidationError
 
 from app.api.routes.dashboard import router as dashboard_router
 from app.api.routes.health import router as health_router
@@ -16,6 +16,7 @@ class DashboardSettings(DatabaseSettings):
     rustapp_project_id: int = Field(default=9867, gt=0)
     moderation_server_id: int = Field(default=163, gt=0)
     dashboard_public: bool = False
+    telegram_admin_token: SecretStr | None = None
     moderation_patterns: Patterns = Patterns()
 
 
@@ -31,6 +32,7 @@ async def lifespan(app: FastAPI):
         app.state.dashboard_project = settings.rustapp_project_id
         app.state.dashboard_server = settings.moderation_server_id
         app.state.dashboard_public = settings.dashboard_public
+        app.state.telegram_admin_token = settings.telegram_admin_token
         app.state.dashboard_patterns = settings.moderation_patterns
         async with open_database_sessions(settings) as sessions:
             app.state.dashboard_sessions = sessions

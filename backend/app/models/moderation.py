@@ -13,7 +13,7 @@ from sqlalchemy import (
     text,
     true,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -244,3 +244,37 @@ class BatchNotice(Base):
         primary_key=True,
     )
     message_id: Mapped[int | None] = mapped_column(BigInteger)
+
+
+class TelegramGrant(Base):
+    __tablename__ = "telegram_grants"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    project_id: Mapped[int]
+    discord_id: Mapped[str] = mapped_column(Text)
+    digest: Mapped[str | None] = mapped_column(Text, unique=True)
+    permissions: Mapped[list[str]] = mapped_column(ARRAY(Text))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.clock_timestamp()
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("clock_timestamp() + interval '24 hours'")
+    )
+    chat_id: Mapped[int | None] = mapped_column(BigInteger)
+    activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        Index(
+            "uq_live_telegram_discord",
+            "project_id",
+            "discord_id",
+            unique=True,
+            postgresql_where=text("revoked_at IS NULL"),
+        ),
+        Index(
+            "uq_live_telegram_chat",
+            "project_id",
+            "chat_id",
+            unique=True,
+            postgresql_where=text("revoked_at IS NULL"),
+        ),
+    )
