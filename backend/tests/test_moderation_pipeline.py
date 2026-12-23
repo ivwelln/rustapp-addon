@@ -16,7 +16,7 @@ from app.clients.rustapp.exceptions import RustAppRequestNotSent, RustAppTimeout
 from app.clients.telegram import TelegramError
 from app.core.config import ModerationSettings, Settings
 from app.crud.moderation import archive, enqueue, enqueue_report, now_ms
-from app.crud.moderation_control import set_autoban
+from app.crud.moderation_control import set_autoban, set_p01_tolerance
 from app.crud.player_data import save_response
 from app.crud.presence import confirm_presence_connection, save_presence
 from app.models import (
@@ -154,6 +154,7 @@ async def test_unknown_afk_player_gets_only_targeted_profile_and_bounded_retry()
         "late_cheat_report",
         "late_p11_report",
         "p11_kd_tied",
+        "p01_narrowed_during_preflight",
         "p04_no_kd",
         "p04_after_combat_kd_blocker",
         "p13_whitelisted_victim",
@@ -221,6 +222,10 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
         )
         feed = feed[:1]
     p11 = outcome in {"late_p11_report", "p11_kd_tied"}
+    p01 = outcome == "p01_narrowed_during_preflight"
+    if p01:
+        profile["steam_data"] = {"signed_at": start - 500_000_000}
+        feed = []
     p04 = outcome in {"p04_no_kd", "p04_after_combat_kd_blocker"}
     if p11:
         feed = feed[:2]
@@ -444,13 +449,16 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
                     server_info={sid: (163, True)},
                 )
                 await enqueue(db, project, [sid, sid], seed=False)
-                if p04:
+                if p01:
+                    await set_p01_tolerance(db, project, 259200)
+                if p04 or p01:
                     db.add(
                         ReferenceBan(
                             project_id=project,
                             ban_id=reference_ban["id"],
                             steam_id=reference_ban["steam_id"],
                             at=reference_ban["created_at"],
+                            signed_at=start - 600_000_000 if p01 else None,
                             server_id=163,
                             pirated=True,
                             eligible=True,
@@ -471,6 +479,28 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
                 async with sessions.begin() as db:
                     job = await db.get(CollectionJob, (project, sid), with_for_update=True)
                     await collect(db, client, job, settings)
+            if p01:
+                query = select(Decision).where(Decision.project_id == project)
+                async with sessions() as db:
+                    decision = await db.scalar(query)
+                    assert decision.primary_pattern == "P02" and decision.state == "pending"
+                    assert decision.matches["P01"]["settings"]["tolerance_seconds"] == 259200
+
+                async def narrow_during_stats(request):
+                    if request.url.path.endswith("/stats"):
+                        async with sessions.begin() as db:
+                            await set_p01_tolerance(db, project, 60)
+
+                http.event_hooks["request"].append(narrow_during_stats)
+                before_delivery = True
+                await deliver(sessions, client, project, settings)
+                async with sessions() as db:
+                    assert (await db.scalar(query)).state == "pending"
+                await deliver(sessions, client, project, settings)
+                async with sessions() as db:
+                    assert (await db.scalar(query)).state == "recorded"
+                assert not submitted
+                return
             if outcome == "p17_bow":
                 before_delivery = True
                 requests.clear()
