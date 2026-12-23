@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.services.moderation.weapons import is_ranged_weapon
 
 MINUTE = 60_000
+P01_TRIAL_SECONDS = 120
 MAX_P01_SECONDS = 3 * 24 * 60 * 60
 
 

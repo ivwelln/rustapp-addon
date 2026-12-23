@@ -13,6 +13,7 @@ KILL_FIELDS = (
 )
 EVIDENCE_FIELDS = (
     "signed_at",
+    "trial_seconds",
     "first_seen",
     "connected_at",
     "joined_at",
@@ -50,6 +51,10 @@ RULE_FIELDS = (
 
 def reason(decision: Decision) -> str:
     if decision.primary_pattern == "P01":
+        evidence = decision.matches.get("P01", {}).get("evidence", {})
+        if evidence.get("trial_seconds"):
+            gap = min(abs(b["signed_at"] - evidence["signed_at"]) for b in evidence["bans"])
+            return f"Тест P01 ±{evidence['trial_seconds']} с · разница {gap / 1000:g} с · без P02"
         return "Совпадение даты регистрации Steam с ранее заблокированным аккаунтом"
     match = decision.matches.get(decision.primary_pattern)
     if not match:

@@ -13,7 +13,7 @@ from app.models.moderation import CollectionJob, CombatKill, Decision, Observati
 from app.models.player import Player
 from app.models.player_data import PlayerPresence, PlayerReport
 from app.services.moderation.evaluate import current_match, describe, outcome
-from app.services.moderation.facts import MINUTE, Ban, Kill, Patterns, Session
+from app.services.moderation.facts import MINUTE, P01_TRIAL_SECONDS, Ban, Kill, Patterns, Session
 
 logger = logging.getLogger(__name__)
 
@@ -213,7 +213,7 @@ async def reference_bans(
     cutoff = session.connected_at - rules.P04.minutes * MINUTE
     query = ReferenceBan.at.between(cutoff, session.connected_at)
     if signed_at is not None:
-        width = rules.P01.tolerance_seconds * 1000
+        width = max(P01_TRIAL_SECONDS, rules.P01.tolerance_seconds) * 1000
         query = or_(query, ReferenceBan.signed_at.between(signed_at - width, signed_at + width))
     trusted = (
         select(Player.steam_id)

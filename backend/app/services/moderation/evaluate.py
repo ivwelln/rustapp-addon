@@ -1,4 +1,4 @@
-from app.services.moderation.facts import Facts, Patterns
+from app.services.moderation.facts import P01_TRIAL_SECONDS, Facts, Patterns
 from app.services.moderation.patterns import (
     autoregistration,
     bow_kill,
@@ -45,7 +45,8 @@ def has_ranged_evidence(code: str, match: dict) -> bool:
 def current_match(code: str, match: dict, rules: Patterns) -> bool:
     evidence = match["evidence"]
     return (
-        match["settings"] == getattr(rules, code).model_dump()
+        not (code == "P01" and "trial_seconds" in evidence)
+        and match["settings"] == getattr(rules, code).model_dump()
         and has_ranged_evidence(code, match)
         and (code != "P18" or autoregistration.matches(evidence.get("signed_at")))
         and (code != "P17" or all(
@@ -93,6 +94,20 @@ def evaluate(facts: Facts, rules: Patterns, *, entry: bool) -> dict:
         rule = getattr(rules, code)
         if evidence and rule.action != "off":
             results[code] = {"at": facts.at, "settings": rule.model_dump(), "evidence": evidence}
+    # Shadow evidence never goes through P02 or displaces a real match on the next poll.
+    if (
+        entry and facts.first_join and rules.P01.action != "off"
+        and "P01" not in results and rules.P01.tolerance_seconds < P01_TRIAL_SECONDS
+    ):
+        trial = rules.P01.model_copy(
+            update={"action": "observe", "tolerance_seconds": P01_TRIAL_SECONDS}
+        )
+        if extra := steam_registration_match.evaluate(facts, trial):
+            results["P01"] = {
+                "at": facts.at,
+                "settings": trial.model_dump(),
+                "evidence": {**extra, "trial_seconds": P01_TRIAL_SECONDS},
+            }
     return results
 
 
