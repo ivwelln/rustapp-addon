@@ -254,3 +254,39 @@ async def test_cards_read_only_and_legacy_subscribers_are_filtered(store, author
     async with sessions.begin() as db:
         for i in range(3):
             await unsubscribe(db, actor + i)
+
+
+async def test_revoke_clears_only_the_selected_project(store, authorize):
+    from app.models import TelegramSubscription
+    from app.models.moderation import TelegramKDNotice
+
+    sessions, project = store
+    actor = project + 10**10
+    async with sessions.begin() as db:
+        grant = await authorize(db, project, actor)
+        db.add(TelegramSubscription(chat_id=actor))
+        await db.flush()
+        other = await authorize(db, project + 1, actor)
+        for pid in (project, project + 1):
+            db.add(
+                TelegramKDNotice(
+                    project_id=pid,
+                    server_id=163,
+                    steam_id="76561198000000000",
+                    chat_id=actor,
+                    created_at=1,
+                    connected_at=1,
+                    card="alert",
+                    action="ban",
+                )
+            )
+    async with sessions.begin() as db:
+        await revoke(db, project, grant.id)
+        assert await db.get(TelegramSubscription, actor)
+        assert await access(db, project + 1, actor)
+        projects = await db.scalars(
+            select(TelegramKDNotice.project_id).where(TelegramKDNotice.chat_id == actor)
+        )
+        assert list(projects) == [project + 1]
+        await revoke(db, project + 1, other.id)
+        assert not await db.get(TelegramSubscription, actor)

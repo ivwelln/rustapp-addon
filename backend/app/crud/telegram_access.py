@@ -5,11 +5,19 @@ import re
 import secrets
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.moderation import (
+    BatchNotice,
+    Decision,
+    RegistrationBatch,
+    TelegramBanNotification,
+    TelegramKDNotice,
+    TelegramRustAppAlert,
+    TelegramSubscription,
+)
 from app.models.moderation import TelegramGrant as Grant
-from app.models.moderation import TelegramSubscription
 from app.services.moderation.subscriptions import unsubscribe
 
 PERMISSIONS = {
@@ -84,6 +92,37 @@ async def issue(db: AsyncSession, project: int, discord: str, permissions: list[
     return raw
 
 
+async def clear_project(db: AsyncSession, project: int, actor: int) -> None:
+    # Subscriptions are global, but pending actions belong to a specific project.
+    other = await db.scalar(
+        select(Grant.id)
+        .where(Grant.project_id != project, Grant.chat_id == actor, Grant.revoked_at.is_(None))
+        .limit(1)
+    )
+    if not other:
+        await unsubscribe(db, actor)
+        return
+    for model in (TelegramKDNotice, TelegramRustAppAlert):
+        await db.execute(delete(model).where(model.project_id == project, model.chat_id == actor))
+    await db.execute(
+        delete(BatchNotice).where(
+            BatchNotice.chat_id == actor,
+            BatchNotice.batch_id.in_(
+                select(RegistrationBatch.id).where(RegistrationBatch.project_id == project)
+            ),
+        )
+    )
+    await db.execute(
+        delete(TelegramBanNotification).where(
+            TelegramBanNotification.chat_id == actor,
+            TelegramBanNotification.message_id.is_(None),
+            TelegramBanNotification.decision_id.in_(
+                select(Decision.id).where(Decision.project_id == project)
+            ),
+        )
+    )
+
+
 async def activate(db: AsyncSession, project: int, actor: int, key: str) -> Grant | None:
     if actor <= 0 or not re.fullmatch(rf"rp{project}_[A-Za-z0-9_-]{{32}}", key):
         return None
@@ -105,7 +144,7 @@ async def activate(db: AsyncSession, project: int, actor: int, key: str) -> Gran
     if not grant:
         return None
     # Never inherit a legacy subscription's buttons or pending sends.
-    await unsubscribe(db, actor)
+    await clear_project(db, project, actor)
     grant.chat_id = actor
     grant.activated_at = func.clock_timestamp()
     grant.digest = None
@@ -124,7 +163,7 @@ async def revoke(db: AsyncSession, project: int, key_id: int) -> None:
     grant.revoked_at = func.clock_timestamp()
     grant.digest = None
     if grant.chat_id:
-        await unsubscribe(db, grant.chat_id)
+        await clear_project(db, project, grant.chat_id)
     await db.flush()
 
 
