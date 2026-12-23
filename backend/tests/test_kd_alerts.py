@@ -213,7 +213,7 @@ async def test_manual_actions(store, case):
             )
             return reply.alert
 
-    assert "/activate" in await click("ban", actor=chat + 1)
+    assert "нужна активация" in await click("ban", actor=chat + 1)
     assert "недоступна" in await click("ban", msg=45)
     action = "allow" if "allow" in case else "ban"
     assert "Проверяем" in await click(action)

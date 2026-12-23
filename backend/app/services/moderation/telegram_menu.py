@@ -73,6 +73,7 @@ class Reply:
     query_id: str | None = None
     message_id: int | None = None
     alert: str | None = None
+    remove_key: bool = False
 
 
 def button(text: str, action: str) -> dict[str, str]:
@@ -91,7 +92,11 @@ def private_sender(message: dict, sender: object) -> int | None:
     return None
 
 
-INVITE = "Для доступа отправьте в этом чате /activate и ваш ключ через пробел."
+INVITE = (
+    "🔐 Для работы с ботом нужна активация.\n\n"
+    "Получите персональный ключ у владельца проекта и отправьте его сюда одним сообщением. "
+    "Команда не нужна. Не передавайте ключ другим людям."
+)
 DENIED = "Действие недоступно. Проверьте права через /menu."
 
 
@@ -369,32 +374,41 @@ async def route_update(
     words = text.split(maxsplit=1)
     if not words:
         return None
-    command, _, recipient = words[0].partition("@")
-    if recipient and recipient.casefold() != username:
-        return None
     actor = private_sender(message, message.get("from"))
-    if actor is None or command not in ("/menu", "/stop", "/start", "/activate"):
+    if actor is None:
         return None
-    if command == "/stop":
-        result = await handle_subscription(db, update, username)
-        return Reply(actor, View(result[1])) if result else None
-    redeem = command == "/activate" or (command == "/start" and len(words) == 2)
-    if redeem:
-        if len(words) != 2:
-            return Reply(actor, View(INVITE))
-        grant = await activate(db, project, actor, words[1].strip())
+    command, _, recipient = words[0].partition("@")
+    if command.startswith("/") and recipient and recipient.casefold() != username:
+        return None
+    # Accept a pasted key as-is. Also support commands copied from older dashboards.
+    key = None
+    if re.fullmatch(r"rp[0-9]\S*", text.strip(), re.IGNORECASE):
+        key = text.strip()
+    elif command in ("/activate", "/start") and len(words) == 2:
+        key = words[1].strip()
+    if key is not None:
+        grant = await activate(db, project, actor, key)
         if not grant:
             return Reply(actor, View(
-                "Ключ недействителен, уже использован или доступ уже активен. Проверьте /menu."
-            ))
+                "Не удалось активировать ключ. Проверьте /menu. Если доступа нет, "
+                "скопируйте ключ целиком или запросите новый у владельца проекта."
+            ), remove_key=True)
     else:
         grant = await access(db, project, actor)
     if not grant:
         return Reply(actor, View(INVITE))
+    if command == "/stop":
+        result = await handle_subscription(db, update, username)
+        return Reply(actor, View(result[1])) if result else None
+    if key is None and command not in ("/menu", "/start", "/activate"):
+        return None
     menu = await home(db, project, grant.permissions)
-    if command == "/menu":
+    if key is None and command != "/start":
         return Reply(actor, menu)
     start = {"message": {**message, "text": "/start"}}
     _, subscription = await handle_subscription(db, start, username)
-    prefix = "✅ Ключ активирован.\n" if redeem else ""
-    return Reply(actor, View(f"{prefix}{subscription}\n\n{menu.text}", menu.keyboard))
+    prefix = "✅ Ключ активирован.\n" if key is not None else ""
+    return Reply(
+        actor, View(f"{prefix}{subscription}\n\n{menu.text}", menu.keyboard),
+        remove_key=key is not None,
+    )

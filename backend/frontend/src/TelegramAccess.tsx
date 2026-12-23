@@ -101,14 +101,14 @@ export function TelegramAccess({ local }: { local: boolean }) {
       </div>
     </form> : <>
       {key ? <section className="tg-invite">
-        <h3>Передайте команду модератору лично</h3>
-        <p>Ключ виден только сейчас. Первый, кто отправит его боту, получит доступ.</p>
-        <code>/activate {key}</code>
+        <h3>Передайте ключ модератору лично</h3>
+        <p>Ключ виден только сейчас. Для активации отправьте его в личный чат с ботом без команды. Доступ получит первый отправитель.</p>
+        <code>{key}</code>
         <div className="tg-actions">
           <button className="refresh" onClick={async () => {
-            try { await navigator.clipboard.writeText(`/activate ${key}`); setCopied(true) }
-            catch { setError('Скопируйте команду вручную.') }
-          }}>{copied ? 'Скопировано' : 'Копировать команду'}</button>
+            try { await navigator.clipboard.writeText(key); setCopied(true) }
+            catch { setError('Скопируйте ключ вручную.') }
+          }}>{copied ? 'Скопировано' : 'Копировать ключ'}</button>
           <button className="refresh" onClick={() => setKey('')}>Скрыть ключ</button>
         </div>
       </section> : <form onSubmit={e => { e.preventDefault(); void change('issue') }}>

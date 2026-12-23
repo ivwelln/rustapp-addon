@@ -152,7 +152,9 @@ async def test_bot_denies_legacy_groups_wrong_project_and_forged_callbacks(store
         key = await issue(db, project, DISCORD, ["stats"])
         group = {**msg, "chat": {"id": -1, "type": "group"}, "text": f"/activate {key}"}
         assert await route_update(db, {"message": group}, "bot", cfg) is None
-    assert (await command("/start")).view.text == INVITE
+    for text in ("/start", "/activate", "Привет", "/menu", "/stop"):
+        assert (await command(text)).view.text == INVITE
+    assert "/activate" not in INVITE and len(INVITE) <= 200
     assert (await callback("autoban:off")).alert == INVITE
     reply = await command("/activate " + key)
     assert key not in str(reply) and "активирован" in reply.view.text
