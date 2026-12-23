@@ -7,6 +7,7 @@ from sqlalchemy import delete, func
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.clients.alkad import Alkad
 from app.clients.telegram import (
     TelegramError,
     answer_callback,
@@ -100,12 +101,15 @@ async def listen(
 
 
 async def dispatch(
-    sessions: async_sessionmaker[AsyncSession], http: httpx2.AsyncClient, token: SecretStr
+    sessions: async_sessionmaker[AsyncSession],
+    http: httpx2.AsyncClient,
+    token: SecretStr,
+    alkad: Alkad | None = None,
 ) -> None:
     while True:
         try:
             sent = await send_next_notification(sessions, http, token)
-            card = await send_next_card(sessions, http, token)
+            card = await send_next_card(sessions, http, token, alkad)
             batch = await send_next_batch(sessions, http, token)
             alerted = await send_next_alert(sessions, http, token)
         except (OSError, SQLAlchemyError) as exc:
@@ -145,13 +149,15 @@ async def run() -> None:
         open_database_sessions(DatabaseSettings()) as sessions,
         httpx2.AsyncClient(timeout=15) as poll_http,
         httpx2.AsyncClient(timeout=5) as send_http,
+        httpx2.AsyncClient(timeout=4, trust_env=False) as alkad_http,
         asyncio.TaskGroup() as tasks,
     ):
         logger.info("Telegram: подписки и отправка уведомлений об автобанах запущены")
         tasks.create_task(expire_limits(sessions))
         tasks.create_task(register_commands(send_http, token))
         tasks.create_task(listen(sessions, poll_http, token, settings))
-        tasks.create_task(dispatch(sessions, send_http, token))
+        alkad = Alkad.configured(alkad_http, settings)
+        tasks.create_task(dispatch(sessions, send_http, token, alkad))
         tasks.create_task(sync_subscriber_profiles(sessions, send_http, token))
 
 

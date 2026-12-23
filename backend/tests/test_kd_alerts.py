@@ -343,3 +343,115 @@ async def test_registration_card_needs_no_kills_and_is_deduplicated(store):
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(telegram)) as http:
         assert await send_next_card(sessions, http, SecretStr("test"))
         assert not await send_next_card(sessions, http, SecretStr("test"))
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "registration",
+        "kd",
+        "no-right",
+        "other-project",
+        "other-server",
+        "empty",
+        "alkad-failed",
+        "upload-failed",
+        "reply",
+    ],
+)
+async def test_alkad_delivery(store, case):
+    from datetime import UTC, datetime
+
+    from app.clients.alkad import Alkad
+    from app.core.config import TelegramSettings
+    from app.models.moderation import TelegramGrant
+
+    sessions, project, chat = store
+    async with sessions.begin() as db:
+        if case == "no-right":
+            grant = await db.scalar(select(TelegramGrant).where(TelegramGrant.chat_id == chat))
+            grant.permissions = ["cards"]
+        db.add(
+            Notice(
+                project_id=project,
+                server_id=163,
+                steam_id=SID,
+                chat_id=chat,
+                created_at=now_ms(),
+                connected_at=now_ms() - 30000,
+                card="test",
+                kind="registration" if case == "registration" else "kd",
+                message_id=42 if case == "reply" else None,
+                reply="ok" if case == "reply" else None,
+            )
+        )
+    calls = []
+    count = 1 if case == "registration" else 2
+
+    def respond(request):
+        path = request.url.path.split("/")[-1]
+        calls.append(path)
+        if path == "batch":
+            if case == "alkad-failed":
+                return httpx2.Response(403)
+            items = [
+                dict(
+                    steam_id=SID,
+                    created_at=datetime.now(UTC).isoformat(),
+                    url=f"https://panel.alkad.org/pic{i}?signature=secret",
+                )
+                for i in range(count)
+            ]
+            return httpx2.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "id": "0",
+                            "status": 200,
+                            "data": {"items": [] if case == "empty" else items},
+                        }
+                    ]
+                },
+            )
+        if path.startswith("pic"):
+            return httpx2.Response(200, content=b"\xff\xd8\xff" + path.encode())
+        assert request.url.host == "api.telegram.org"
+        if path == "sendMessage":
+            payload = json.loads(request.content)
+            assert payload["chat_id"] == chat
+            if case != "reply":
+                assert payload["reply_markup"]["inline_keyboard"][0][0]["url"].endswith(SID)
+            return httpx2.Response(200, json={"ok": True, "result": {"message_id": 42}})
+        assert request.headers["content-type"].startswith("multipart/form-data;")
+        data = request.content
+        assert b"signature" not in data and b"alkad-key" not in data
+        assert b'"message_id": 42' in data and SID.encode() in data
+        assert b'name="protect_content"\r\n\r\ntrue' in data
+        assert data.count(b"\xff\xd8\xffpic") == count
+        if count == 2:
+            assert b"attach://photo0" in data and b"attach://photo1" in data
+        if case == "upload-failed":
+            return httpx2.Response(400)
+        return httpx2.Response(200, json={"ok": True, "result": []})
+
+    cfg = TelegramSettings(
+        _secrets_dir=None,
+        alkad_access_token="alkad-key",
+        alkad_server_uuid=uuid4(),
+        rustapp_project_id=project + int(case == "other-project"),
+        moderation_server_id=164 if case == "other-server" else 163,
+    )
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
+        api = Alkad.configured(http, cfg)
+        assert await send_next_card(sessions, http, SecretStr("test"), api)
+        assert not await send_next_card(sessions, http, SecretStr("test"), api)
+    if case in ("no-right", "other-project", "other-server", "reply"):
+        assert calls == ["sendMessage"]
+    elif case in ("alkad-failed", "empty"):
+        assert calls == ["batch", "sendMessage"]
+    elif case == "registration":
+        assert calls == ["batch", "pic0", "sendMessage", "sendPhoto"]
+    else:
+        assert calls[0] == "batch" and sorted(calls[1:3]) == ["pic0", "pic1"]
+        assert calls[3:] == ["sendMessage", "sendMediaGroup"]

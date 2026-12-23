@@ -1,7 +1,13 @@
-from typing import Any
+from __future__ import annotations
+
+import json
+from typing import TYPE_CHECKING, Any
 
 import httpx2
 from pydantic import SecretStr
+
+if TYPE_CHECKING:
+    from app.clients.alkad import Screenshot
 
 InlineKeyboard = list[list[dict[str, str]]]
 
@@ -15,11 +21,18 @@ class TelegramError(Exception):
         self.chat_unavailable = chat_unavailable
 
 
-async def request(http: httpx2.AsyncClient, token: SecretStr, method: str, **payload: Any) -> Any:
+async def request(
+    http: httpx2.AsyncClient,
+    token: SecretStr,
+    method: str,
+    *,
+    files: dict[str, tuple[str, bytes, str]] | None = None,
+    **payload: Any,
+) -> Any:
     try:
         response = await http.post(
             f"https://api.telegram.org/bot{token.get_secret_value()}/{method}",
-            json=payload,
+            **({"files": files, "data": payload} if files else {"json": payload}),
         )
     except httpx2.RequestError as exc:
         # HTTP exceptions can contain the token in the request URL.
@@ -90,6 +103,34 @@ async def send_message(
     if isinstance(result, dict) and type(result.get("message_id")) is int:
         return result["message_id"]
     raise TelegramError("Некорректный ответ Telegram")
+
+
+async def send_screenshots(
+    http: httpx2.AsyncClient,
+    token: SecretStr,
+    chat_id: int,
+    message_id: int,
+    steam_id: str,
+    images: tuple[Screenshot, ...],
+) -> None:
+    # The long text and its action keyboard stay on the original message.
+    fields = {
+        "chat_id": str(chat_id),
+        "protect_content": "true",
+        "disable_notification": "true",
+        "reply_parameters": json.dumps({"message_id": message_id}),
+    }
+    files = {}
+    media = []
+    for i, image in enumerate(images):
+        key = "photo" if len(images) == 1 else f"photo{i}"
+        caption = f"ALKAD · {steam_id} · {image.taken:%d.%m.%Y %H:%M:%S} UTC"
+        files[key] = (f"{key}.{image.mime.split('/')[1]}", image.content, image.mime)
+        media.append({"type": "photo", "media": f"attach://{key}", "caption": caption})
+    if len(images) == 1:
+        await request(http, token, "sendPhoto", files=files, caption=media[0]["caption"], **fields)
+    elif images:
+        await request(http, token, "sendMediaGroup", files=files, media=json.dumps(media), **fields)
 
 
 async def edit_message(

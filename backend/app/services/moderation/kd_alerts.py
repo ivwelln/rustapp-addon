@@ -1,5 +1,7 @@
 """Private K/D and registration cards, built from collected data, never from callback input."""
 
+import asyncio
+import logging
 from datetime import UTC, datetime
 
 import httpx2
@@ -8,8 +10,9 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.clients.alkad import Alkad, Screenshot
 from app.clients.rustapp.moderation import is_player
-from app.clients.telegram import TelegramError, send_message
+from app.clients.telegram import TelegramError, send_message, send_screenshots
 from app.crud.moderation import now_ms
 from app.crud.telegram_access import authorized, grant_filter
 from app.models import (
@@ -28,6 +31,8 @@ from app.services.moderation.patterns.autoregistration import MSK
 from app.services.moderation.subscriptions import unsubscribe
 from app.services.moderation.weapons import RANGED_WEAPONS
 from app.services.research.playtime import DAY
+
+logger = logging.getLogger(__name__)
 
 
 def high_kd(kills: int, deaths: int) -> bool:
@@ -276,8 +281,12 @@ async def queue_player_cards(
 
 
 async def send_next_card(
-    sessions: async_sessionmaker[AsyncSession], http: httpx2.AsyncClient, token: SecretStr
+    sessions: async_sessionmaker[AsyncSession],
+    http: httpx2.AsyncClient,
+    token: SecretStr,
+    alkad: Alkad | None = None,
 ) -> bool:
+    images: tuple[Screenshot, ...] = ()
     async with sessions.begin() as db:
         result = await db.execute(
             select(Notice, TelegramGrant.permissions)
@@ -293,6 +302,7 @@ async def send_next_card(
         if not (pair := result.first()):
             return False
         notice, rights = pair
+        card_id = notice.id
         try:
             if notice.reply:
                 await send_message(
@@ -310,6 +320,13 @@ async def send_next_card(
                         keyboard.append([{
                             "text": label, "callback_data": f"kd:{action}:{notice.id}"
                         }])
+                if (
+                    alkad is not None
+                    and "screenshots" in rights
+                    and notice.project_id == alkad.project
+                    and notice.server_id == alkad.server
+                ):
+                    images = await alkad.screenshots(notice.steam_id)
                 notice.message_id = await send_message(
                     http, token, notice.chat_id, notice.card, keyboard=keyboard,
                 )
@@ -317,7 +334,27 @@ async def send_next_card(
             if not exc.chat_unavailable:
                 raise
             await unsubscribe(db, notice.chat_id)
-        return True
+            return True
+    # Commit the card receipt first. A failed album must never replay a ban keyboard.
+    if images:
+        async with sessions.begin() as db:
+            card = await db.scalar(
+                select(Notice)
+                .join(
+                    TelegramGrant, and_(*grant_filter(Notice.project_id, Notice.chat_id, "cards"))
+                )
+                .where(Notice.id == card_id, TelegramGrant.permissions.contains(["screenshots"]))
+                .with_for_update(read=True, of=TelegramGrant)
+            )
+            if card and card.message_id:
+                try:
+                    async with asyncio.timeout(10):
+                        await send_screenshots(
+                            http, token, card.chat_id, card.message_id, card.steam_id, images
+                        )
+                except (TelegramError, TimeoutError) as exc:
+                    logger.warning("Telegram: не удалось отправить снимки ALKAD | %s", exc)
+    return True
 
 
 async def request_action(
