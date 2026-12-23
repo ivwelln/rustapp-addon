@@ -163,13 +163,13 @@ async def test_unknown_afk_player_gets_only_targeted_profile_and_bounded_retry()
         "p18_legacy_pending",
     ],
 )
-async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
+async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog, authorize):
     caplog.set_level(logging.INFO, logger="app")
     session_ip = None if outcome == "missing_ip" else "192.0.2.1"
     project = uuid4().int % (2**30) + 1
-    group_id = -(10**12 + project)
+    first_id = project * 4
     private_id, blocked_id, stopped_id = (project * 4 + i for i in (1, 2, 3))
-    chat_ids = (group_id, private_id, blocked_id, stopped_id)
+    chat_ids = (first_id, private_id, blocked_id, stopped_id)
 
     def command(chat_id, text):
         return {
@@ -766,7 +766,7 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
                 async with sessions() as db:
                     row = await db.scalar(select(Decision).where(Decision.project_id == project))
                     assert row.state == expected[outcome]
-                    assert await db.get(TelegramBanNotification, (row.id, group_id)) is None
+                    assert await db.get(TelegramBanNotification, (row.id, first_id)) is None
                 assert not submitted
                 assert "паттерн=P05" in caplog.text and "жертв" in caplog.text
                 assert "Блокировка подтверждена" not in caplog.text
@@ -813,14 +813,15 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
             await deliver(sessions, client, project, settings)
             async with sessions() as db:
                 row = await db.scalar(select(Decision).where(Decision.project_id == project))
-                assert await db.get(TelegramBanNotification, (row.id, group_id)) is None
+                assert await db.get(TelegramBanNotification, (row.id, first_id)) is None
             if outcome != "confirmed_without_telegram":
                 async with sessions.begin() as db:
                     assert (
-                        await handle_subscription(db, command(group_id, "/start@other"), "bot")
+                        await handle_subscription(db, command(first_id, "/start@other"), "bot")
                         is None
                     )
                     for chat_id in chat_ids:
+                        await authorize(db, project, chat_id, ["notifications"])
                         assert await handle_subscription(db, command(chat_id, "/start@bot"), "bot")
                     assert await handle_subscription(db, command(private_id, "/start"), "bot")
             async with sessions.begin() as db:
@@ -896,7 +897,7 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
 
             first, second, private, blocked = payloads
             assert (
-                first == second and first["chat_id"] == group_id and first["parse_mode"] == "HTML"
+                first == second and first["chat_id"] == first_id and first["parse_mode"] == "HTML"
             )
             assert private["chat_id"] == private_id and blocked["chat_id"] == blocked_id
             assert first["reply_markup"]["inline_keyboard"][0][0]["url"] == (

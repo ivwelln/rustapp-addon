@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.rustapp.moderation import is_player
 from app.crud.moderation import now_ms
+from app.crud.telegram_access import authorized
 from app.models import TelegramSubscription
 from app.models.moderation import BatchNotice, RegistrationBatch
 from app.services.moderation.evaluate import MANUAL_REG, REGISTRATION
@@ -153,7 +154,7 @@ async def scan(db: AsyncSession, project: int) -> None:
         batch.stats = summary(batch, players, times)
         chats = await db.scalars(
             select(TelegramSubscription.chat_id)
-            .where(TelegramSubscription.chat_id > 0)
+            .where(authorized(project, TelegramSubscription.chat_id, "batches"))
             .with_for_update()
         )
         db.add_all(BatchNotice(batch_id=batch.id, chat_id=chat) for chat in chats)

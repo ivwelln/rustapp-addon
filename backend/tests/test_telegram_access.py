@@ -117,3 +117,140 @@ async def test_invite_is_one_use_project_bound_and_expires(store):
         await revoke(db, project, grant.id)
         assert not await access(db, project, grant.chat_id)
         assert not await activate(db, project, grant.chat_id, key)
+
+
+async def test_bot_denies_legacy_groups_wrong_project_and_forged_callbacks(store):
+    from app.core.config import TelegramSettings
+    from app.crud.moderation_control import autoban_enabled, player_poll_seconds
+    from app.models import TelegramSubscription
+    from app.services.moderation.telegram_menu import DENIED, INVITE, route_update
+
+    sessions, project = store
+    actor = project + 10**10
+    cfg = TelegramSettings(rustapp_project_id=project, _secrets_dir=None)
+    msg = {
+        "chat": {"id": actor, "type": "private"},
+        "from": {"id": actor, "is_bot": False},
+        "message_id": 7,
+    }
+
+    async def command(text):
+        async with sessions.begin() as db:
+            return await route_update(db, {"message": {**msg, "text": text}}, "bot", cfg)
+
+    async def callback(data):
+        async with sessions.begin() as db:
+            return await route_update(
+                db,
+                {"callback_query": {"id": "1", "message": msg, "from": msg["from"], "data": data}},
+                "bot",
+                cfg,
+            )
+
+    async with sessions.begin() as db:
+        db.add(TelegramSubscription(chat_id=actor))
+        key = await issue(db, project, DISCORD, ["stats"])
+        group = {**msg, "chat": {"id": -1, "type": "group"}, "text": f"/activate {key}"}
+        assert await route_update(db, {"message": group}, "bot", cfg) is None
+    assert (await command("/start")).view.text == INVITE
+    assert (await callback("autoban:off")).alert == INVITE
+    reply = await command("/activate " + key)
+    assert key not in str(reply) and "активирован" in reply.view.text
+    assert "autoban" not in str(reply.view.keyboard) and "stats" in str(reply.view.keyboard)
+    for data in (
+        "autoban:off",
+        "interval:10",
+        "decisions",
+        "bans",
+        "decision:bans:1",
+        "kd:ban:2",
+        "kd:allow:3",
+        "batch:review:4",
+    ):
+        assert (await callback(data)).alert == DENIED
+    assert (await callback("stats")).view is not None
+    await command("/stop")
+    assert (await callback("stats")).view is not None
+    await command("/start")
+    async with sessions.begin() as db:
+        assert await autoban_enabled(db, project)
+        assert await player_poll_seconds(db, project) == 150
+        row = await access(db, project, actor)
+        await revoke(db, project, row.id)
+    assert (await callback("stats")).alert == INVITE
+    assert (await command("/menu")).view.text == INVITE
+
+
+async def test_revocation_removes_pending_cards_and_bans(store, authorize):
+    from app.crud.moderation import now_ms
+    from app.models import TelegramSubscription
+    from app.models.moderation import TelegramKDNotice
+    from app.services.moderation.kd_actions import process_card_action
+    from app.services.moderation.kd_alerts import send_next_card
+
+    sessions, project = store
+    chat = project + 10**10
+    async with sessions.begin() as db:
+        grant = await authorize(db, project, chat)
+        db.add(TelegramSubscription(chat_id=chat))
+        await db.flush()
+        for i in range(2):
+            db.add(
+                TelegramKDNotice(
+                    project_id=project,
+                    server_id=163,
+                    steam_id="76561198000000000",
+                    chat_id=chat,
+                    created_at=now_ms(),
+                    connected_at=i,
+                    card="alert",
+                    message_id=3 if i else None,
+                    action="ban" if i else None,
+                )
+            )
+    async with sessions.begin() as db:
+        await revoke(db, project, grant.id)
+    assert not await process_card_action(sessions, None, project, 163)
+    assert not await send_next_card(sessions, None, None)
+    async with sessions() as db:
+        assert not await db.scalar(select(TelegramKDNotice).where(TelegramKDNotice.chat_id == chat))
+
+
+async def test_cards_read_only_and_legacy_subscribers_are_filtered(store, authorize):
+    import json
+
+    from app.crud.moderation import now_ms
+    from app.models import TelegramSubscription
+    from app.services.moderation.facts import Session
+    from app.services.moderation.kd_alerts import queue_registration_cards, send_next_card
+    from app.services.moderation.subscriptions import unsubscribe
+
+    sessions, project = store
+    actor = project + 10**10
+    async with sessions.begin() as db:
+        await authorize(db, project, actor, ["cards"])
+        await authorize(db, project, actor + 1, ["stats"])
+        db.add_all(TelegramSubscription(chat_id=actor + i) for i in range(3))
+        session = Session(
+            project_id=project, server_id=163, steam_id="76561198000000000", connected_at=now_ms()
+        )
+        await queue_registration_cards(
+            db,
+            session,
+            now_ms(),
+            {"P18": {"settings": {"action": "review"}, "evidence": {"signed_at": 1549400400000}}},
+        )
+
+    def send(request):
+        data = json.loads(request.content)
+        assert data["chat_id"] == actor
+        buttons = data["reply_markup"]["inline_keyboard"]
+        assert len(buttons) == 1 and "url" in buttons[0][0]
+        return httpx2.Response(200, json={"ok": True, "result": {"message_id": 4}})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(send)) as http:
+        assert await send_next_card(sessions, http, SecretStr("test"))
+        assert not await send_next_card(sessions, http, SecretStr("test"))
+    async with sessions.begin() as db:
+        for i in range(3):
+            await unsubscribe(db, actor + i)

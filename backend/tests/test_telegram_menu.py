@@ -65,7 +65,7 @@ def callbacks(payload):
 
 
 @pytest.mark.skipif(not os.getenv("MODERATION_TEST_DB_URL"), reason="Требуется тестовая PostgreSQL")
-async def test_menu_handles_commands_and_callbacks_against_postgresql(monkeypatch):
+async def test_menu_handles_commands_and_callbacks_against_postgresql(monkeypatch, authorize):
     project = uuid4().int % (2**29) + 1
     engine = create_async_engine(os.environ["MODERATION_TEST_DB_URL"])
     sessions = async_sessionmaker(engine)
@@ -95,6 +95,8 @@ async def test_menu_handles_commands_and_callbacks_against_postgresql(monkeypatc
     request_ids = []
     try:
         async with sessions.begin() as db:
+            await authorize(db, project, USER)
+            await authorize(db, project, ANOTHER_USER)
             issued = make_decision(project, "confirmed", 0)
             pending = make_decision(project, "pending", 1)
             other = make_decision(project + 1, "confirmed", 2)
@@ -195,7 +197,7 @@ async def test_menu_handles_commands_and_callbacks_against_postgresql(monkeypatc
 
 
 @pytest.mark.skipif(not os.getenv("MODERATION_TEST_DB_URL"), reason="Требуется тестовая PostgreSQL")
-async def test_growth_menu_uses_shared_daily_counts_and_marks_missing_days(monkeypatch):
+async def test_growth_menu_uses_shared_daily_counts_and_marks_missing_days(monkeypatch, authorize):
     project = uuid4().int % (2**29) + 1
     engine = create_async_engine(os.environ["MODERATION_TEST_DB_URL"])
     sessions = async_sessionmaker(engine)
@@ -211,6 +213,8 @@ async def test_growth_menu_uses_shared_daily_counts_and_marks_missing_days(monke
     monkeypatch.setattr(telegram_menu, "datetime", FixedClock)
     try:
         async with sessions.begin() as db:
+            await authorize(db, project, USER, ["stats"])
+            await authorize(db, project + 1, USER, ["stats"])
             for day, size in ((1, 1020), (2, 1000), (4, 990), (5, 990), (8, 977), (9, 970)):
                 sample = now - timedelta(days=day) + timedelta(hours=8)
                 await save_daily_player_count(db, project, sample, size)

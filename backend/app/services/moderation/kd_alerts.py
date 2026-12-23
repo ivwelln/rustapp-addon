@@ -4,13 +4,14 @@ from datetime import UTC, datetime
 
 import httpx2
 from pydantic import SecretStr
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.clients.rustapp.moderation import is_player
 from app.clients.telegram import TelegramError, send_message
 from app.crud.moderation import now_ms
+from app.crud.telegram_access import authorized, grant_filter
 from app.models import (
     CombatDeath,
     CombatKill,
@@ -19,6 +20,7 @@ from app.models import (
     ReferenceBan,
     TelegramSubscription,
 )
+from app.models.moderation import TelegramGrant
 from app.models.moderation import TelegramKDNotice as Notice
 from app.services.moderation.evaluate import REGISTRATION, describe
 from app.services.moderation.facts import Session
@@ -195,7 +197,7 @@ async def queue_player_cards(
         .exists()
     )
     subscribers = select(TelegramSubscription.chat_id).where(
-        TelegramSubscription.chat_id > 0, ~existing
+        authorized(project, TelegramSubscription.chat_id, "cards"), ~existing
     )
     if await db.scalar(subscribers.limit(1)) is None:
         return
@@ -277,8 +279,9 @@ async def send_next_card(
     sessions: async_sessionmaker[AsyncSession], http: httpx2.AsyncClient, token: SecretStr
 ) -> bool:
     async with sessions.begin() as db:
-        notice = await db.scalar(
-            select(Notice)
+        result = await db.execute(
+            select(Notice, TelegramGrant.permissions)
+            .join(TelegramGrant, and_(*grant_filter(Notice.project_id, Notice.chat_id, "cards")))
             .where(
                 ((Notice.message_id.is_(None)) & (Notice.created_at > now_ms() - DAY))
                 | Notice.reply.is_not(None)
@@ -287,8 +290,9 @@ async def send_next_card(
             .limit(1)
             .with_for_update(skip_locked=True)
         )
-        if not notice:
+        if not (pair := result.first()):
             return False
+        notice, rights = pair
         try:
             if notice.reply:
                 await send_message(
@@ -297,26 +301,17 @@ async def send_next_card(
                 notice.reply = None
             else:
                 url = f"https://rustapp.io/{notice.project_id}/players?player={notice.steam_id}"
+                keyboard = [[{"text": "Открыть в RustApp", "url": url}]]
+                for permission, action, label in (
+                    ("ban", "ban", "🚫 Заблокировать за чит"),
+                    ("whitelist", "allow", "Добавить в белый список"),
+                ):
+                    if permission in rights:
+                        keyboard.append([{
+                            "text": label, "callback_data": f"kd:{action}:{notice.id}"
+                        }])
                 notice.message_id = await send_message(
-                    http,
-                    token,
-                    notice.chat_id,
-                    notice.card,
-                    keyboard=[
-                        [{"text": "Открыть в RustApp", "url": url}],
-                        [
-                            {
-                                "text": "🚫 Заблокировать за чит",
-                                "callback_data": f"kd:ban:{notice.id}",
-                            }
-                        ],
-                        [
-                            {
-                                "text": "Добавить в белый список",
-                                "callback_data": f"kd:allow:{notice.id}",
-                            }
-                        ],
-                    ],
+                    http, token, notice.chat_id, notice.card, keyboard=keyboard,
                 )
         except TelegramError as exc:
             if not exc.chat_unavailable:

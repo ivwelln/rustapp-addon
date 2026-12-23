@@ -18,6 +18,7 @@ from app.crud.moderation_control import (
     set_player_poll_seconds,
 )
 from app.crud.projects import project_player_growth
+from app.crud.telegram_access import PERMISSIONS, access, activate
 from app.models import Decision, RustAppRequest
 from app.services.dashboard.decisions import decision_details
 from app.services.moderation.kd_alerts import request_action
@@ -90,21 +91,47 @@ def private_sender(message: dict, sender: object) -> int | None:
     return None
 
 
-async def home(db: AsyncSession, project: int) -> View:
-    enabled = await autoban_enabled(db, project)
-    seconds = await player_poll_seconds(db, project)
-    return View(
-        f"Управление RustApp · проект №{project}\n\n"
-        f"Автобаны: {'включены' if enabled else 'выключены'}\n"
-        f"Интервал проверок: {seconds} с",
-        [
-            [button("Выключить автобаны", "autoban:off") if enabled
-             else button("Включить автобаны", "autoban:on")],
-            [button("Интервал проверок", "interval")],
-            [button("Новые игроки", "growth:7"), button("Запросы RustApp", "stats")],
-            [button("Последние решения", "decisions"), button("Выданные баны", "bans")],
-        ],
-    )
+INVITE = "Для доступа отправьте в этом чате /activate и ваш ключ через пробел."
+DENIED = "Действие недоступно. Проверьте права через /menu."
+
+
+def required(action: str) -> str | None:
+    if action in ("stats", "growth:7", "growth:30"):
+        return "stats"
+    if action in ("decisions", "bans") or action.startswith("decision:"):
+        return "decisions"
+    if action in ("autoban:on", "autoban:off"):
+        return "autoban"
+    if action == "interval" or action in {f"interval:{n}" for n in POLL_OPTIONS}:
+        return "interval"
+    if action.startswith("batch:"):
+        return "batches"
+    if action.startswith("kd:ban:"):
+        return "ban"
+    if action.startswith("kd:allow:"):
+        return "whitelist"
+    return None
+
+
+async def home(db: AsyncSession, project: int, rights: list[str]) -> View:
+    lines = [f"Управление RustApp · проект №{project}"]
+    keyboard = []
+    if "autoban" in rights:
+        enabled = await autoban_enabled(db, project)
+        lines.append(f"Автобаны: {'включены' if enabled else 'выключены'}")
+        keyboard.append([button("Выключить автобаны", "autoban:off") if enabled
+                         else button("Включить автобаны", "autoban:on")])
+    if "interval" in rights:
+        seconds = await player_poll_seconds(db, project)
+        lines.append(f"Интервал проверок: {seconds} с")
+        keyboard.append([button("Интервал проверок", "interval")])
+    if "stats" in rights:
+        keyboard.append([button("Новые игроки", "growth:7"), button("Запросы RustApp", "stats")])
+    if "decisions" in rights:
+        keyboard.append([button("Последние решения", "decisions"), button("Выданные баны", "bans")])
+    lines.append("\nВаши права:")
+    lines.extend(f"• {label}" for code, label in PERMISSIONS.items() if code in rights)
+    return View("\n".join(lines), keyboard or None)
 
 
 async def intervals(db: AsyncSession, project: int, *, saved: bool = False) -> View:
@@ -257,16 +284,18 @@ def show_decision(row: Decision, kind: str) -> View:
     ])
 
 
-async def action_view(db: AsyncSession, project: int, action: str) -> View | None:
+async def action_view(
+    db: AsyncSession, project: int, action: str, rights: list[str]
+) -> View | None:
     if action == "menu":
-        return await home(db, project)
+        return await home(db, project, rights)
     if action in {"autoban:on", "autoban:off"}:
         # Express the desired state so old or repeated button presses cannot flip it back.
         enabled = action == "autoban:on"
         if await autoban_enabled(db, project, lock=True) != enabled:
             await set_autoban(db, project, enabled)
             logger.info("Telegram: автобаны=%s | проект=%d", enabled, project)
-        return await home(db, project)
+        return await home(db, project, rights)
     if action == "interval":
         return await intervals(db, project)
     options = {f"interval:{seconds}": seconds for seconds in POLL_OPTIONS}
@@ -310,6 +339,17 @@ async def route_update(
         message_id, action = message.get("message_id"), callback.get("data")
         if type(message_id) is not int or message_id <= 0 or not isinstance(action, str):
             return Reply(query_id=query_id, alert="Эта кнопка устарела. Откройте /menu.")
+        permission = required(action)
+        if permission is None and action != "menu":
+            return Reply(query_id=query_id, alert="Эта кнопка устарела. Откройте /menu.")
+        grant = await access(db, project, actor)
+        if not grant or (permission and permission not in grant.permissions):
+            return Reply(query_id=query_id, alert=DENIED if grant else INVITE)
+        if permission in {"autoban", "interval", "batches", "ban", "whitelist"}:
+            logger.info(
+                "Telegram: запрос | проект=%s ключ=%s Discord=%s право=%s",
+                project, grant.id, grant.discord_id, permission,
+            )
         batch = re.fullmatch(r"batch:(review|observe|ignored):([1-9][0-9]{0,18})", action)
         if batch and int(batch[2]) <= 2**63 - 1:
             text = await handle_batch(db, project, actor, message_id, int(batch[2]), batch[1])
@@ -318,7 +358,7 @@ async def route_update(
         if kd and int(kd[2]) <= 2**63 - 1:
             text = await request_action(db, project, actor, message_id, int(kd[2]), kd[1])
             return Reply(query_id=query_id, alert=text)
-        view = await action_view(db, project, action)
+        view = await action_view(db, project, action, grant.permissions)
         if view is None:
             return Reply(query_id=query_id, alert="Эта кнопка устарела. Откройте /menu.")
         return Reply(actor, view, query_id, message_id)
@@ -333,15 +373,28 @@ async def route_update(
     if recipient and recipient.casefold() != username:
         return None
     actor = private_sender(message, message.get("from"))
-    if command == "/menu":
-        if actor is None:
-            return None
-        return Reply(actor, await home(db, project))
-    result = await handle_subscription(db, update, username)
-    if result is None:
+    if actor is None or command not in ("/menu", "/stop", "/start", "/activate"):
         return None
-    chat_id, subscription = result
-    if command == "/start" and actor is not None:
-        menu = await home(db, project)
-        return Reply(chat_id, View(f"{subscription}\n\n{menu.text}", menu.keyboard))
-    return Reply(chat_id, View(subscription))
+    if command == "/stop":
+        result = await handle_subscription(db, update, username)
+        return Reply(actor, View(result[1])) if result else None
+    redeem = command == "/activate" or (command == "/start" and len(words) == 2)
+    if redeem:
+        if len(words) != 2:
+            return Reply(actor, View(INVITE))
+        grant = await activate(db, project, actor, words[1].strip())
+        if not grant:
+            return Reply(actor, View(
+                "Ключ недействителен, уже использован или доступ уже активен. Проверьте /menu."
+            ))
+    else:
+        grant = await access(db, project, actor)
+    if not grant:
+        return Reply(actor, View(INVITE))
+    menu = await home(db, project, grant.permissions)
+    if command == "/menu":
+        return Reply(actor, menu)
+    start = {"message": {**message, "text": "/start"}}
+    _, subscription = await handle_subscription(db, start, username)
+    prefix = "✅ Ключ активирован.\n" if redeem else ""
+    return Reply(actor, View(f"{prefix}{subscription}\n\n{menu.text}", menu.keyboard))

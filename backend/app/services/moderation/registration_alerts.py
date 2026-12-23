@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.clients.telegram import TelegramError, send_message
+from app.crud.telegram_access import authorized
 from app.models.moderation import BatchNotice, RegistrationBatch
 from app.services.moderation.patterns.batches import period
 from app.services.moderation.registration_scan import lock_batches
@@ -19,7 +20,10 @@ async def send_next_batch(
         result = await db.execute(
             select(BatchNotice, RegistrationBatch)
             .join(RegistrationBatch)
-            .where(BatchNotice.message_id.is_(None), RegistrationBatch.mode == "suggested")
+            .where(
+                BatchNotice.message_id.is_(None), RegistrationBatch.mode == "suggested",
+                authorized(RegistrationBatch.project_id, BatchNotice.chat_id, "batches"),
+            )
             .order_by(BatchNotice.batch_id)
             .limit(1)
             .with_for_update(skip_locked=True)

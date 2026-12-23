@@ -33,13 +33,14 @@ def test_scan_requires_distinct_ips_and_bounds_entire_window():
 
 
 @pytest.mark.skipif(not os.getenv("MODERATION_TEST_DB_URL"), reason="Требуется тестовая PostgreSQL")
-async def test_scan_unique_independent_bans_delivery_and_review():
+async def test_scan_unique_independent_bans_delivery_and_review(authorize):
     project = uuid4().int % (2**29) + 1
     chat = project + 10**10
     engine = create_async_engine(os.environ["MODERATION_TEST_DB_URL"])
     sessions = async_sessionmaker(engine)
     try:
         async with sessions.begin() as db:
+            await authorize(db, project, chat, ["batches"])
             db.add(TelegramSubscription(chat_id=chat))
             for i, origin in enumerate(
                 (

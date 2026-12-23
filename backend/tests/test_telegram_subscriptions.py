@@ -10,6 +10,7 @@ from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.config import TelegramSettings
+from app.crud.telegram_access import issue
 from app.models import TelegramSubscription
 from app.services.moderation.subscriptions import refresh_subscriber_profiles, unsubscribe
 from app.workers.notify_telegram import listen
@@ -79,7 +80,10 @@ async def test_bot_registers_chat_from_telegram_and_stops_on_command():
     chat_id = uuid4().int % (2**40) + 1
     engine = create_async_engine(os.environ["MODERATION_TEST_DB_URL"])
     sessions = async_sessionmaker(engine)
-    commands = iter([(50, "/start invite"), (51, "/start"), (52, "/stop")])
+    settings = TelegramSettings(rustapp_project_id=uuid4().int % (2**29) + 1, _secrets_dir=None)
+    async with sessions.begin() as db:
+        key = await issue(db, settings.rustapp_project_id, "123456789012345678", ["stats"])
+    commands = iter([(50, f"/activate {key}"), (51, "/start"), (52, "/stop")])
     replies = []
     subscription_keys = []
 
@@ -122,8 +126,9 @@ async def test_bot_registers_chat_from_telegram_and_stops_on_command():
         async with httpx2.AsyncClient(transport=httpx2.MockTransport(telegram)) as http:
             with pytest.raises(asyncio.CancelledError):
                 async with asyncio.timeout(5):
-                    await listen(sessions, http, SecretStr("123:test-token"), TelegramSettings())
+                    await listen(sessions, http, SecretStr("123:test-token"), settings)
         assert len(replies) == 3 and subscription_keys[0] == subscription_keys[1]
+        assert key not in str(replies)
         assert "Подписка включена" in replies[0]
         assert "Управление RustApp" in replies[0]
         assert "Подписка отключена" in replies[2]

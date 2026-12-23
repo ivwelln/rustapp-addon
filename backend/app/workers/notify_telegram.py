@@ -12,6 +12,7 @@ from app.clients.telegram import (
     edit_message,
     get_bot_username,
     get_update,
+    request,
     send_message,
     set_bot_commands,
 )
@@ -67,6 +68,15 @@ async def listen(
                 reply = await route_update(db, update, username, settings)
             offset = update["update_id"] + 1
             if reply is not None:
+                message = update.get("message") or {}
+                text = message.get("text", "").split(maxsplit=1)
+                if (reply.chat_id and len(text) == 2 and message.get("message_id")
+                        and text[0].split("@")[0] in ("/activate", "/start")):
+                    try:
+                        await request(http,token,"deleteMessage",chat_id=reply.chat_id,
+                                      message_id=message["message_id"])
+                    except TelegramError:
+                        pass  # Telegram may not let us delete the original invitation.
                 await publish_reply(http, token, reply)
         except (OSError, SQLAlchemyError) as exc:
             logger.warning("Telegram: база недоступна | %s", type(exc).__name__)
