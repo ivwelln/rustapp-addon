@@ -473,3 +473,20 @@ button[data-glass-host] { font: 600 .86rem/1.1 var(--font); }
 .batch-editor label { min-width: 0; display: grid; gap: 4px; }
 .batch-editor :is(input, select) { width: 100%; font-size: 1rem; }
 .batch-editor .p01-presets { align-self: end; margin: 0; }
+
+.tg-access { padding: clamp(14px, 3vw, 24px); margin-bottom: 16px; overflow-wrap: anywhere; font-size: .875rem; }
+.tg-access, .tg-access :is(form, article, .tg-invite) { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+.tg-access article { border-top: 1px solid var(--border); padding-top: 14px; gap: 7px; }
+.tg-access fieldset { border: 0; min-width: 0; margin: 0; padding: 0; }
+.tg-rights { display: grid; gap: 6px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr)); margin-top: 8px; }
+.tg-rights label { cursor: pointer; display: flex; align-items: center; gap: 10px; padding: 10px; border-radius: 12px; background: var(--control); }
+.tg-rights input { flex: none; width: 20px; height: 20px; accent-color: var(--accent); }
+.tg-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.tg-access .dashboard-search { min-width: 0; max-width: 100%; width: 100%; font-size: 1rem; }
+.tg-actions input { flex: 1 1 250px; }
+.tg-access label .dashboard-search { display: block; margin-top: 6px; }
+.tg-access button { justify-self: start; min-height: 42px; }
+.tg-access .tg-primary:not(:disabled) { background: var(--accent); color: var(--accent-text); }
+.tg-invite code { padding: 12px; background: var(--control); border-radius: 8px; user-select: all; }
+.tg-access [data-state=active], .tg-invite code { color: var(--accent); }
+.tg-access [data-state=pending], .tg-access .p01-warning { color: var(--warning); }
