@@ -42,7 +42,7 @@ from app.models import (
     RustAppRequest,
     TelegramSubscription,
 )
-from app.models.moderation import RegistrationBatch, TelegramGrant
+from app.models.moderation import RegistrationBatch, TelegramContact, TelegramGrant
 from app.services.dashboard.batches import BatchChange, change_batch, list_batches
 from app.services.dashboard.decisions import decision_details, decision_summary
 from app.services.dashboard.roster import STEAM_AVATAR_HOSTS, online_players
@@ -101,6 +101,7 @@ async def dashboard_ready(request: Request) -> dict[str, str]:
             await db.execute(select(RegistrationBatch).limit(0))
             await db.execute(select(TelegramSubscription.username).limit(0))
             await db.execute(select(TelegramGrant.id).limit(0))
+            await db.execute(select(TelegramContact.chat_id).limit(0))
             await db.execute(select(ProjectSnapshot.project_id).limit(0))
             await db.execute(select(ProjectPlayerCount.project_id).limit(0))
     except (OSError, SQLAlchemyError):
@@ -115,7 +116,7 @@ PAGE_TITLES = {
     "players": "Игроки",
     "decisions": "Решения модерации",
     "rules": "Правила модерации",
-    "telegram": "Подписчики Telegram",
+    "telegram": "Telegram · доступ и диалоги",
 }
 
 

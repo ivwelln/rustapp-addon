@@ -490,3 +490,19 @@ button[data-glass-host] { font: 600 .86rem/1.1 var(--font); }
 .tg-invite code { padding: 12px; background: var(--control); border-radius: 8px; user-select: all; }
 .tg-access [data-state=active], .tg-invite code { color: var(--accent); }
 .tg-access [data-state=pending], .tg-access .p01-warning { color: var(--warning); }
+
+.tg-sections { display: flex; padding: 4px; background: var(--control); border-radius: 16px; gap: 4px; }
+.tg-sections button { flex: 1; justify-content: center; border: 0; background: transparent; }
+.tg-sections button[aria-pressed=true] { color: var(--accent-text); background: var(--accent); }
+.tg-access form.tg-query { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.tg-query input { flex: 1 1 240px; }
+.tg-contact-id, .tg-contact-time { display: flex; flex-wrap: wrap; gap: 6px 20px; }
+.tg-contact-id a { color: var(--accent); text-underline-offset: 3px; }
+.tg-contact-id code { user-select: all; font-size: .88rem; }
+.tg-contact-time { font-size: .8rem; color: var(--muted); }
+.tg-contact [data-state=revoked] { color: var(--warning); }
+@media (max-width: 580px) {
+  .tg-contact-id, .tg-contact-time { flex-direction: column; }
+  .tg-access .tg-query input { flex-basis: 100%; }
+  .tg-query button { flex: 1; }
+}
