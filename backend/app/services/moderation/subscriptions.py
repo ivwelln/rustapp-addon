@@ -138,7 +138,7 @@ async def handle_subscription(
         return (
             chat_id,
             "🔔 Подписка включена · /stop — отписаться\n"
-            "Имя и @username видны в панели до отписки.",
+            "Владелец видит имя, ID и тег Telegram даже после отписки.",
         )
     await unsubscribe(db, chat_id)
     return chat_id, "🔕 Подписка отключена.\n\n/start — подписаться снова."

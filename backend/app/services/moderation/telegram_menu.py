@@ -18,7 +18,7 @@ from app.crud.moderation_control import (
     set_player_poll_seconds,
 )
 from app.crud.projects import project_player_growth
-from app.crud.telegram_access import PERMISSIONS, access, try_activation
+from app.crud.telegram_access import PERMISSIONS, access, remember_contact, try_activation
 from app.models import Decision, RustAppRequest
 from app.services.dashboard.decisions import decision_details
 from app.services.moderation.kd_alerts import ScreenshotRefreshes, request_action
@@ -89,7 +89,7 @@ def private_sender(message: dict, sender: object) -> int | None:
     if not isinstance(sender, dict) or sender.get("is_bot") is not False:
         return None
     user_id = sender.get("id")
-    if type(user_id) is int and user_id > 0 and user_id == chat.get("id"):
+    if type(user_id) is int and 0 < user_id < 2**63 and user_id == chat.get("id"):
         return user_id
     return None
 
@@ -97,7 +97,8 @@ def private_sender(message: dict, sender: object) -> int | None:
 INVITE = (
     "🔐 Для работы с ботом нужна активация.\n\n"
     "Отправьте сюда ключ от владельца проекта. Команда не нужна. "
-    "Не передавайте ключ другим людям."
+    "Не передавайте ключ другим людям.\n\n"
+    "Владелец видит имя, ID и тег Telegram."
 )
 DENIED = "Действие недоступно. Проверьте права через /menu."
 
@@ -356,6 +357,7 @@ async def route_update(
         permission = required(action)
         if permission is None and action not in {"menu", "rights"}:
             return Reply(query_id=query_id, alert="Эта кнопка устарела. Откройте /menu.")
+        await remember_contact(db, project, actor, {**message["chat"], **callback["from"]})
         grant = await access(db, project, actor)
         if not grant or (permission and permission not in grant.permissions):
             return Reply(query_id=query_id, alert=DENIED if grant else INVITE)
@@ -384,16 +386,18 @@ async def route_update(
         return Reply(actor, view, query_id, message_id)
 
     message = update.get("message")
-    if not isinstance(message, dict) or not isinstance(text := message.get("text"), str):
-        return None
-    words = text.split(maxsplit=1)
-    if not words:
+    if not isinstance(message, dict):
         return None
     actor = private_sender(message, message.get("from"))
     if actor is None:
         return None
-    command, _, recipient = words[0].partition("@")
+    text = message.get("text")
+    words = text.split(maxsplit=1) if isinstance(text, str) else []
+    command, _, recipient = (words[0] if words else "").partition("@")
     if command.startswith("/") and recipient and recipient.casefold() != username:
+        return None
+    await remember_contact(db, project, actor, {**message["chat"], **message["from"]})
+    if not words:
         return None
     # Accept a pasted key as-is. Also support commands copied from older dashboards.
     key = None

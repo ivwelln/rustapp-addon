@@ -6,7 +6,7 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from math import ceil
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import Text, cast, delete, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,13 +15,14 @@ from app.models.moderation import (
     Decision,
     RegistrationBatch,
     TelegramBanNotification,
+    TelegramContact,
     TelegramKDNotice,
     TelegramRustAppAlert,
     TelegramSubscription,
 )
 from app.models.moderation import TelegramActivationLimit as Limit
 from app.models.moderation import TelegramGrant as Grant
-from app.services.moderation.subscriptions import unsubscribe
+from app.services.moderation.subscriptions import chat_display_name, chat_username, unsubscribe
 
 PERMISSIONS = {
     "stats": "Статистика запросов и новых игроков",
@@ -236,3 +237,76 @@ async def try_activation(
         row.expires_at = now + COOLDOWN
         return None, int(COOLDOWN.total_seconds())
     return None, 0
+
+
+async def remember_contact(db: AsyncSession, project: int, actor: int, profile: dict) -> None:
+    # Never store message bodies, attempted keys or callback data.
+    row = insert(TelegramContact).values(
+        project_id=project,
+        chat_id=actor,
+        display_name=chat_display_name(profile),
+        username=chat_username(profile),
+    )
+    await db.execute(
+        row.on_conflict_do_update(
+            index_elements=[TelegramContact.project_id, TelegramContact.chat_id],
+            set_={
+                "display_name": func.coalesce(
+                    row.excluded.display_name, TelegramContact.display_name
+                ),
+                "username": row.excluded.username,
+                "last_seen_at": row.excluded.last_seen_at,
+            },
+            where=TelegramContact.last_seen_at <= row.excluded.last_seen_at,
+        )
+    )
+
+
+async def list_contacts(db: AsyncSession, project: int, query: str, page: int) -> dict:
+    size = 25
+    c = TelegramContact
+    filters = [c.project_id == project]
+    term = query.strip().removeprefix("@")
+    if term:
+        filters.append(
+            or_(
+                cast(c.chat_id, Text).contains(term, autoescape=True),
+                c.display_name.icontains(term, autoescape=True),
+                c.username.icontains(term, autoescape=True),
+            )
+        )
+    total = await db.scalar(select(func.count()).select_from(c).where(*filters))
+    page = min(page, max(1, (total + size - 1) // size))
+    active = authorized(project, c.chat_id)
+    revoked = (
+        select(Grant.id)
+        .where(
+            Grant.project_id == project, Grant.chat_id == c.chat_id, Grant.revoked_at.is_not(None)
+        )
+        .exists()
+    )
+    rows = await db.execute(
+        select(c, active, revoked, TelegramSubscription.chat_id.is_not(None))
+        .outerjoin(TelegramSubscription, TelegramSubscription.chat_id == c.chat_id)
+        .where(*filters)
+        .order_by(c.last_seen_at.desc(), c.chat_id.desc())
+        .limit(size)
+        .offset((page - 1) * size)
+    )
+    return {
+        "total": total,
+        "page": page,
+        "size": size,
+        "items": [
+            dict(
+                telegram_id=str(row.chat_id),
+                name=row.display_name,
+                username=row.username,
+                first_seen_at=row.first_seen_at,
+                last_seen_at=row.last_seen_at,
+                status="active" if has_access else "revoked" if was_revoked else "none",
+                subscribed=has_access and subscribed,
+            )
+            for row, has_access, was_revoked, subscribed in rows
+        ],
+    }

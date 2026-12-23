@@ -170,7 +170,9 @@ class ModeratorVerdict(BaseModel):
 
 class GrantRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    action: Literal["list", "issue", "revoke"]
+    action: Literal["list", "issue", "revoke", "contacts"]
+    query: str = Field(default="", max_length=100)
+    page: int = Field(default=1, ge=1, le=2**31 - 1)
     discord_id: str = Field(default="", max_length=20)
     permissions: list[str] = Field(
         default_factory=list, max_length=len(telegram_access.PERMISSIONS)
@@ -228,6 +230,8 @@ async def manage_access(request: Request, response: Response, body: GrantRequest
     result = {"permissions": telegram_access.PERMISSIONS}
     try:
         async with sessions.begin() as db:
+            if body.action == "contacts":
+                return await telegram_access.list_contacts(db, project, body.query, body.page)
             if body.action == "issue":
                 result["key"] = await telegram_access.issue(
                     db, project, body.discord_id, body.permissions

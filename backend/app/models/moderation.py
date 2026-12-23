@@ -129,6 +129,25 @@ class Decision(Base):
     )
 
 
+class TelegramContact(Base):
+    __tablename__ = "telegram_contacts"
+
+    project_id: Mapped[int] = mapped_column(primary_key=True)
+    chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    display_name: Mapped[str | None] = mapped_column(Text)
+    username: Mapped[str | None] = mapped_column(String(32))
+    first_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.statement_timestamp()
+    )
+    last_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.statement_timestamp()
+    )
+    __table_args__ = (
+        CheckConstraint("chat_id > 0", name="private_chat"),
+        Index("ix_telegram_contacts_recent", project_id, last_seen_at.desc(), chat_id.desc()),
+    )
+
+
 class TelegramSubscription(Base):
     __tablename__ = "telegram_subscriptions"
 
