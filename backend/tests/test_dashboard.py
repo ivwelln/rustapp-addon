@@ -199,7 +199,7 @@ async def test_public_dashboard_shows_telegram_profiles_without_private_fields(m
 
 
 @pytest.mark.skipif(not os.getenv("MODERATION_TEST_DB_URL"), reason="Требуется тестовая PostgreSQL")
-async def test_public_dashboard_edits_three_settings_without_login(monkeypatch):
+async def test_public_dashboard_edits_settings_from_same_origin(monkeypatch):
     project = uuid4().int % (2**30) + 1
     origin = "https://panel.example.com"
     headers = {"Origin": origin}
@@ -220,9 +220,11 @@ async def test_public_dashboard_edits_three_settings_without_login(monkeypatch):
             assert (before["autoban_enabled"], before["poll_seconds"], before["trusted"]) == (
                 True, 150, 0
             )
+            assert before["p01_tolerance_seconds"] == 60
             edits = (
                 ("autoban", {"enabled": False}, "autoban_enabled", False),
                 ("poll-interval", {"seconds": 45}, "poll_seconds", 45),
+                ("p01-tolerance", {"seconds": 259200}, "p01_tolerance_seconds", 259200),
                 ("players/76561198000004562/whitelist", {"enabled": True}, "trusted", 1),
             )
             for path, body, field, value in edits:
@@ -243,6 +245,13 @@ async def test_public_dashboard_edits_three_settings_without_login(monkeypatch):
             snapshot = (await client.get(root)).json()
             assert snapshot["autoban_enabled"] is False
             assert snapshot["poll_seconds"] == 45
+            url = f"{root}/p01-tolerance"
+            for invalid in (-1, 259201, True, 1.5, "60", None):
+                result = await client.put(url, json={"seconds": invalid}, headers=headers)
+                assert result.status_code == 422
+            assert (await client.get(root)).json()["p01_tolerance_seconds"] == 259200
+            assert (await client.put(url, json={"seconds": 0}, headers=headers)).status_code == 200
+            assert (await client.get(root)).json()["p01_tolerance_seconds"] == 0
             assert snapshot["can_review_decisions"] is False
     finally:
         await engine.dispose()
