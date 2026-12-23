@@ -18,7 +18,7 @@ from app.crud.moderation_control import (
     set_player_poll_seconds,
 )
 from app.crud.projects import project_player_growth
-from app.crud.telegram_access import PERMISSIONS, access, activate
+from app.crud.telegram_access import PERMISSIONS, access, try_activation
 from app.models import Decision, RustAppRequest
 from app.services.dashboard.decisions import decision_details
 from app.services.moderation.kd_alerts import request_action
@@ -387,7 +387,14 @@ async def route_update(
     elif command in ("/activate", "/start") and len(words) == 2:
         key = words[1].strip()
     if key is not None:
-        grant = await activate(db, project, actor, key)
+        if await access(db, project, actor):
+            return Reply(actor, View("Доступ уже активирован. Откройте /menu."), remove_key=True)
+        grant, wait = await try_activation(db, project, actor, key)
+        if wait:
+            minutes = (wait + 59) // 60
+            return Reply(actor, View(
+                f"Слишком много неверных ключей. Повторите попытку через {minutes} мин."
+            ), remove_key=True)
         if not grant:
             return Reply(actor, View(
                 "Не удалось активировать ключ. Проверьте /menu. Если доступа нет, "

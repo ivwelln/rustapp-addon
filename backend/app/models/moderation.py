@@ -278,3 +278,12 @@ class TelegramGrant(Base):
             postgresql_where=text("revoked_at IS NULL"),
         ),
     )
+
+
+class TelegramActivationLimit(Base):
+    __tablename__ = "telegram_activation_limits"
+    project_id: Mapped[int] = mapped_column(primary_key=True)
+    chat_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    failures: Mapped[int]
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (Index("ix_telegram_activation_expiry", "expires_at"),)

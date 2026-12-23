@@ -3,6 +3,7 @@ import logging
 
 import httpx2
 from pydantic import SecretStr
+from sqlalchemy import delete, func
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -19,11 +20,13 @@ from app.clients.telegram import (
 from app.core.config import DatabaseSettings, TelegramSettings
 from app.core.logging import configure_console_logging
 from app.db.session import open_database_sessions
+from app.models.moderation import TelegramActivationLimit
 from app.services.moderation.kd_alerts import send_next_card
 from app.services.moderation.notifications import send_next_alert, send_next_notification
 from app.services.moderation.registration_alerts import send_next_batch
 from app.services.moderation.subscriptions import sync_subscriber_profiles
 from app.services.moderation.telegram_menu import Reply, route_update
+from app.services.moderation.telegram_throttle import UpdateThrottle
 
 logger = logging.getLogger(__name__)
 POLL_SECONDS = 3
@@ -55,6 +58,7 @@ async def listen(
     token: SecretStr,
     settings: TelegramSettings,
 ) -> None:
+    throttle = UpdateThrottle()
     username = None
     offset = None
     while True:
@@ -64,6 +68,9 @@ async def listen(
             update = await get_update(http, token, offset)
             if update is None:
                 continue
+            if not throttle.allow(update):
+                offset = update["update_id"] + 1
+                continue
             async with sessions.begin() as db:
                 reply = await route_update(db, update, username, settings)
             offset = update["update_id"] + 1
@@ -72,7 +79,10 @@ async def listen(
                 if reply.remove_key and reply.chat_id and message.get("message_id"):
                     try:
                         await request(
-                            http, token, "deleteMessage", chat_id=reply.chat_id,
+                            http,
+                            token,
+                            "deleteMessage",
+                            chat_id=reply.chat_id,
                             message_id=message["message_id"],
                         )
                     except TelegramError:
@@ -111,6 +121,20 @@ async def dispatch(
         await asyncio.sleep(1 if sent is not None or card or batch or alerted else POLL_SECONDS)
 
 
+async def expire_limits(sessions: async_sessionmaker[AsyncSession]) -> None:
+    while True:
+        try:
+            async with sessions.begin() as db:
+                await db.execute(
+                    delete(TelegramActivationLimit).where(
+                        TelegramActivationLimit.expires_at < func.now()
+                    )
+                )
+        except (OSError, SQLAlchemyError) as exc:
+            logger.warning("Telegram: очистка лимитов отложена | %s", type(exc).__name__)
+        await asyncio.sleep(3600)
+
+
 async def run() -> None:
     settings = TelegramSettings()
     token = settings.telegram_bot_token
@@ -124,6 +148,7 @@ async def run() -> None:
         asyncio.TaskGroup() as tasks,
     ):
         logger.info("Telegram: подписки и отправка уведомлений об автобанах запущены")
+        tasks.create_task(expire_limits(sessions))
         tasks.create_task(register_commands(send_http, token))
         tasks.create_task(listen(sessions, poll_http, token, settings))
         tasks.create_task(dispatch(sessions, send_http, token))

@@ -292,3 +292,87 @@ async def test_revoke_clears_only_the_selected_project(store, authorize):
         assert list(projects) == [project + 1]
         await revoke(db, project + 1, other.id)
         assert not await db.get(TelegramSubscription, actor)
+
+
+def test_spam_limit_separates_buttons_messages_and_accounts(monkeypatch):
+    from app.services.moderation import telegram_throttle
+
+    now = 100.0
+    monkeypatch.setattr(telegram_throttle, "monotonic", lambda: now)
+    throttle = telegram_throttle.UpdateThrottle()
+    for kind, allowed in [("message", 6), ("callback_query", 12)]:
+        event = {kind: {"from": {"id": 42}}}
+        for _ in range(allowed):
+            assert throttle.allow(event)
+        assert not throttle.allow(event)
+        assert throttle.allow({kind: {"from": {"id": 43}}})
+    now += 10
+    assert throttle.allow({"message": {"from": {"id": 42}}})
+    assert throttle.allow({"callback_query": {"from": {"id": 42}}})
+
+
+async def test_key_cooldown_shared_by_all_input_formats(store):
+    from datetime import UTC, datetime, timedelta
+
+    from app.core.config import TelegramSettings
+    from app.models.moderation import TelegramActivationLimit
+    from app.services.moderation.subscriptions import unsubscribe
+    from app.services.moderation.telegram_menu import INVITE, route_update
+
+    sessions, project = store
+    actor = project + 10**10
+    cfg = TelegramSettings(rustapp_project_id=project, _secrets_dir=None)
+    async with sessions.begin() as db:
+        key = await issue(db, project, DISCORD, ["stats"])
+
+    async def send(value, who=actor):
+        async with sessions.begin() as db:
+            reply = await route_update(
+                db,
+                {
+                    "message": {
+                        "from": {"id": who, "is_bot": False},
+                        "chat": {"id": who, "type": "private"},
+                        "text": value,
+                    }
+                },
+                "bot",
+                cfg,
+            )
+            assert key not in str(reply)
+            return reply.view.text
+
+    bad = f"rp{project}_" + "x" * 32
+    for prefix in ("", "/activate ", "/start ", "/activate@bot "):
+        assert "Не удалось" in await send(prefix + bad)
+    assert await send("Привет") == INVITE
+    assert "15 мин" in await send(bad)
+    async with sessions() as db:
+        limit = await db.get(TelegramActivationLimit, (project, actor))
+        assert limit.failures == 5
+        end = limit.expires_at
+    assert "15 мин" in await send(key)
+    assert "Не удалось" in await send(bad, actor + 1)
+    async with sessions.begin() as db:
+        limit = await db.get(TelegramActivationLimit, (project, actor))
+        assert limit.expires_at == end and not await access(db, project, actor)
+        limit.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+    assert "Ключ активирован" in await send(key)
+    async with sessions.begin() as db:
+        assert await access(db, project, actor)
+        assert not await db.get(TelegramActivationLimit, (project, actor))
+        await unsubscribe(db, actor)
+
+
+async def test_concurrent_invalid_keys_count_once_each(store):
+    from app.crud.telegram_access import try_activation
+
+    sessions, project = store
+    actor = project + 10**10
+
+    async def fail():
+        async with sessions.begin() as db:
+            return await try_activation(db, project, actor, "rp0_invalid")
+
+    results = await asyncio.gather(*(fail() for _ in range(5)))
+    assert sorted(wait for _, wait in results) == [0, 0, 0, 0, 900]

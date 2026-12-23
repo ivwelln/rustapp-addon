@@ -3,9 +3,11 @@
 import hashlib
 import re
 import secrets
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from math import ceil
 
 from sqlalchemy import delete, func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.moderation import (
@@ -17,6 +19,7 @@ from app.models.moderation import (
     TelegramRustAppAlert,
     TelegramSubscription,
 )
+from app.models.moderation import TelegramActivationLimit as Limit
 from app.models.moderation import TelegramGrant as Grant
 from app.services.moderation.subscriptions import unsubscribe
 
@@ -197,3 +200,38 @@ async def list_grants(db: AsyncSession, project: int) -> list[dict]:
         )
         for g, name, username in rows
     ]
+
+
+FAILURE_LIMIT = 5
+FAILURE_WINDOW = timedelta(minutes=10)
+COOLDOWN = timedelta(minutes=15)
+
+
+async def try_activation(
+    db: AsyncSession, project: int, actor: int, key: str
+) -> tuple[Grant | None, int]:
+    """Return the grant or the number of seconds left in this account's cooldown."""
+    now = datetime.now(UTC)
+    # Lock only this actor's budget. Do not retain attempted keys, even as hashes.
+    row = await db.scalar(
+        insert(Limit)
+        .values(project_id=project, chat_id=actor, failures=0, expires_at=now + FAILURE_WINDOW)
+        .on_conflict_do_update(
+            index_elements=[Limit.project_id, Limit.chat_id], set_={"failures": Limit.failures}
+        )
+        .returning(Limit)
+        .execution_options(populate_existing=True)
+    )
+    if row.expires_at <= now:
+        row.failures = 0
+        row.expires_at = now + FAILURE_WINDOW
+    elif row.failures >= FAILURE_LIMIT:
+        return None, ceil((row.expires_at - now).total_seconds())
+    if grant := await activate(db, project, actor, key):
+        await db.delete(row)
+        return grant, 0
+    row.failures += 1
+    if row.failures == FAILURE_LIMIT:
+        row.expires_at = now + COOLDOWN
+        return None, int(COOLDOWN.total_seconds())
+    return None, 0
