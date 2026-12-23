@@ -105,24 +105,33 @@ def history(items: list, sid: str, host: str) -> list[tuple[datetime, httpx2.URL
 async def download(
     http: httpx2.AsyncClient, taken: datetime, url: httpx2.URL, deadline: float
 ) -> Screenshot | None:
-    # Construct a fresh request: no panel Authorization header, cookies or redirects to a CDN.
-    try:
-        async with asyncio.timeout_at(deadline):
-            response = await http.send(
-                httpx2.Request("GET", url), stream=True, follow_redirects=False
-            )
-            try:
-                raw = await bounded(response, MAX_IMAGE_BYTES)
-            finally:
-                await response.aclose()
+    # Reserve part of the shared budget for a single retry on a stalled connection.
+    loop = asyncio.get_running_loop()
+    first = loop.time() + max(0, deadline - loop.time()) / 2
+    for attempt_deadline in (first, deadline):
+        if loop.time() >= deadline:
+            break
+        try:
+            async with asyncio.timeout_at(attempt_deadline):
+                # A fresh request never carries panel credentials or follows redirects.
+                response = await http.send(
+                    httpx2.Request("GET", url), stream=True, follow_redirects=False
+                )
+                try:
+                    raw = await bounded(response, MAX_IMAGE_BYTES)
+                finally:
+                    await response.aclose()
+        except (httpx2.TimeoutException, TimeoutError):
+            continue
+        except (httpx2.HTTPError, httpx2.InvalidURL, ValueError):
+            break
         if raw.startswith(b"\xff\xd8\xff"):
             return Screenshot(taken, "image/jpeg", raw)
         if raw.startswith(b"\x89PNG\r\n\x1a\n"):
             return Screenshot(taken, "image/png", raw)
         if raw.startswith(b"RIFF") and raw[8:12] == b"WEBP":
             return Screenshot(taken, "image/webp", raw)
-    except (httpx2.HTTPError, httpx2.InvalidURL, ValueError, TimeoutError):
-        pass
+        break
     logger.warning("ALKAD: изображение пропущено")
     return None
 

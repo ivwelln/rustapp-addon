@@ -332,3 +332,27 @@ async def test_owner_alert_delivery_retries_without_polling_alkad_again():
         await notify_alkad_owner(http, token, api)
         assert api.failure.notified
         assert requests == ["panel.alkad.org", "api.telegram.org", "api.telegram.org"]
+
+
+async def test_only_stalled_images_retry_once_within_original_deadline(monkeypatch):
+    monkeypatch.setattr("app.clients.alkad.FETCH_SECONDS", 0.2)
+    calls = []
+
+    async def respond(request):
+        if request.method == "POST":
+            return batch([item("ok", 1), item("slow", 2), item("denied", 3)])
+        path = request.url.path
+        calls.append(path)
+        if path == "/denied":
+            return httpx2.Response(403)
+        if path == "/slow" and calls.count(path) == 1:
+            await asyncio.Event().wait()
+        return httpx2.Response(200, content=b"\xff\xd8\xff" + path.encode())
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
+        api = Alkad.configured(http, settings())
+        async with asyncio.timeout(1):
+            shots = await api.screenshots(SID)
+        assert [x.content[3:] for x in shots] == [b"/ok", b"/slow"]
+        assert sorted(calls) == ["/denied", "/ok", "/slow", "/slow"]
+        assert api.failure is None
