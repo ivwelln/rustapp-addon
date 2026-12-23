@@ -2,7 +2,10 @@
 
 import math
 import re
+from datetime import datetime
 from html import escape
+
+from app.services.moderation.patterns.autoregistration import MSK
 
 
 def text(value: object, limit: int = 80) -> str:
@@ -43,3 +46,10 @@ def table(rows: list[tuple[str, ...]]) -> str:
         for row in rows
     ]
     return "<pre>" + escape("\n".join(lines), quote=False) + "</pre>"
+
+
+def registration_period(start_s: int, end_s: int) -> str:
+    start = datetime.fromtimestamp(start_s, MSK)
+    end = datetime.fromtimestamp(end_s, MSK)
+    right = end.strftime("%H:%M:%S" if start.date() == end.date() else "%d.%m.%Y %H:%M:%S")
+    return f"{start:%d.%m.%Y %H:%M:%S}–{right} МСК"

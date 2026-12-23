@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING, Any
 import httpx2
 from pydantic import SecretStr
 
+from app.services.moderation.patterns.autoregistration import MSK
+
 if TYPE_CHECKING:
     from app.clients.alkad import Screenshot
 
@@ -130,7 +132,8 @@ async def send_screenshots(
     media = []
     for i, image in enumerate(images):
         key = "photo" if len(images) == 1 else f"photo{i}"
-        caption = f"ALKAD · {steam_id} · {image.taken:%d.%m.%Y %H:%M:%S} UTC"
+        taken = image.taken.astimezone(MSK)
+        caption = f"{i + 1}/{len(images)} · {taken:%d.%m %H:%M:%S} МСК\nALKAD · {steam_id}"
         files[key] = (f"{key}.{image.mime.split('/')[1]}", image.content, image.mime)
         media.append({"type": "photo", "media": f"attach://{key}", "caption": caption})
     if len(images) == 1:

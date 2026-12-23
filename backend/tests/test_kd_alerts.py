@@ -120,22 +120,26 @@ async def test_kd_private_delivery_dedup_and_contents(store):
         message = json.loads(request.content)
         assert message["chat_id"] == chat
         for text in [
-            "6.00",
-            "6 убийств / 1",
+            "Высокий K/D · 6</b>",
+            "Убийства: <b>6</b>   Смерти: <b>1</b>",
+            "<blockquote expandable>",
+            "МСК",
             "Стрелок",
             MATE,
             "ISP",
             "Город",
             "143 ч",
             "VAC: 2",
-            "12 мин",
-            "02 мин",
+            "На проекте за год: 12 мин",
+            "Сессия: 2 мин",
             "Проверки: 2",
             "Чит",
             "rifle.ak",
             "pistol.eoka",
         ]:
             assert text in message["text"]
+        assert message["parse_mode"] == "HTML"
+        assert message["text"].startswith("<b>") and "6.00" not in message["text"]
         assert "192.0.2.1" not in message["text"]
         keys = message["reply_markup"]["inline_keyboard"]
         assert keys[0][0]["url"].endswith(SID)
@@ -333,7 +337,9 @@ async def test_registration_card_needs_no_kills_and_is_deduplicated(store):
 
     def telegram(request):
         msg = json.loads(request.content)
-        assert "Возможный авторег" in msg["text"] and "0 убийств" in msg["text"]
+        assert "Возможный авторег" in msg["text"] and "Убийства: <b>0</b>" in msg["text"]
+        assert "Последние убийства" not in msg["text"] and "Высокий K/D" not in msg["text"]
+        assert msg["text"].count("06.02.2019 00:00:00") == 1
         keys = msg["reply_markup"]["inline_keyboard"]
         assert keys[0][0]["url"].endswith(SID)
         assert keys[1][0]["callback_data"].startswith("kd:ban:")
@@ -423,6 +429,7 @@ async def test_alkad_delivery(store, case):
             payload = json.loads(request.content)
             assert payload["chat_id"] == chat
             if case != "reply":
+                assert "parse_mode" not in payload  # legacy plain-text card from the queue
                 keys = payload["reply_markup"]["inline_keyboard"]
                 assert keys[0][0]["url"].endswith(SID)
                 buttons = [b for row in keys for b in row if "Обновить скриншоты" in b["text"]]
