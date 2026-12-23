@@ -3,8 +3,10 @@
 import asyncio
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from urllib.parse import unquote
 
 import httpx2
 from pydantic import SecretStr
@@ -104,8 +106,52 @@ async def download(http: httpx2.AsyncClient, taken: datetime, url: httpx2.URL) -
     return None
 
 
+@dataclass(frozen=True)
+class PanelSession:
+    session: SecretStr
+    xsrf: SecretStr
+
+    @classmethod
+    def parse(cls, raw: str) -> "PanelSession | None":
+        parts = re.split(r"[;\n]", raw)
+        if len(parts) != 2:
+            return None
+        cookies = {}
+        for part in parts:
+            name, _, value = part.strip().partition("=")
+            if not re.fullmatch(r"[A-Za-z0-9._%+/=-]+", value):
+                return None
+            cookies[name] = SecretStr(value)
+        if cookies.keys() != {"pterodactyl_session", "XSRF-TOKEN"}:
+            return None
+        if not re.fullmatch(
+            r"[A-Za-z0-9._+/=-]+", unquote(cookies["XSRF-TOKEN"].get_secret_value())
+        ):
+            return None
+        return cls(cookies["pterodactyl_session"], cookies["XSRF-TOKEN"])
+
+    def headers(self) -> dict[str, str]:
+        session, xsrf = self.session.get_secret_value(), self.xsrf.get_secret_value()
+        return {
+            "Cookie": f"pterodactyl_session={session}; XSRF-TOKEN={xsrf}",
+            "X-XSRF-TOKEN": unquote(xsrf),
+            "X-Requested-With": "XMLHttpRequest",
+            "Origin": f"https://{PANEL}",
+            "Referer": f"https://{PANEL}/",
+        }
+
+    def rotated(self, response: httpx2.Response) -> "PanelSession":
+        # Only trust replacements from the authenticated batch response, not image hosts.
+        values = {cookie.name: cookie.value for cookie in response.cookies.jar}
+        session = values.get("pterodactyl_session", self.session.get_secret_value())
+        xsrf = values.get("XSRF-TOKEN", self.xsrf.get_secret_value())
+        return self.parse(f"pterodactyl_session={session}; XSRF-TOKEN={xsrf}") or self
+
+
 class Alkad:
-    def __init__(self, http: httpx2.AsyncClient, token: SecretStr, settings: TelegramSettings):
+    def __init__(
+        self, http: httpx2.AsyncClient, token: SecretStr | PanelSession, settings: TelegramSettings
+    ):
         self.http = http
         self.token = token
         self.project = settings.rustapp_project_id
@@ -122,6 +168,9 @@ class Alkad:
         if not settings.alkad_server_uuid or not key:
             return None
         raw = key.get_secret_value().strip()
+        session = PanelSession.parse(raw)
+        if session is not None:
+            return cls(http, session, settings)
         if (
             not raw
             or raw.startswith("eyJ")
@@ -129,9 +178,9 @@ class Alkad:
             or not raw.isprintable()
             or " " in raw
             or ";" in raw
-            or "pterodactyl_session=" in raw
+            or "=" in raw
         ):
-            logger.warning("ALKAD: нужен клиентский API-ключ панели, не WebSocket JWT или cookie")
+            logger.warning("ALKAD: нужен API-ключ или пара pterodactyl_session и XSRF-TOKEN")
             return None
         return cls(http, SecretStr(raw), settings)
 
@@ -145,24 +194,28 @@ class Alkad:
         self.cache.clear()
         try:
             async with asyncio.timeout(FETCH_SECONDS):
+                headers = (
+                    self.token.headers()
+                    if isinstance(self.token, PanelSession)
+                    else {"Authorization": f"Bearer {self.token.get_secret_value()}"}
+                )
                 async with self.http.stream(
                     "POST",
                     self.endpoint,
                     follow_redirects=False,
-                    headers={
-                        "Accept": "application/json",
-                        "Authorization": f"Bearer {self.token.get_secret_value()}",
-                    },
+                    headers={"Accept": "application/json", **headers},
                     json={"requests": [{"id": "0", "path": f"history/screenshots?steam_id={sid}"}]},
                 ) as response:
                     payload = json.loads(await bounded(response, 1024 * 1024))
+                    if isinstance(self.token, PanelSession):
+                        self.token = self.token.rotated(response)
                 links = history(payload, sid, self.host)
                 images = await asyncio.gather(*(download(self.http, at, url) for at, url in links))
         except httpx2.HTTPStatusError as exc:
             status = exc.response.status_code
             retry = exc.response.headers.get("retry-after", "")
             delay = int(retry) if retry.isdecimal() and len(retry) < 7 else 0
-            self.cooldown = loop.time() + max(delay, 300 if status in (401, 403) else 60)
+            self.cooldown = loop.time() + max(delay, 300 if status in (401, 403, 419) else 60)
             logger.warning("ALKAD: история недоступна, HTTP %d", status)
             return ()
         except (

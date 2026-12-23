@@ -148,3 +148,51 @@ async def test_outage_is_nonfatal_and_backs_off(status, caplog):
         assert await api.screenshots(SID) == ()
         assert await api.screenshots("76561198000000001") == ()
     assert len(calls) == 1 and "test-key" not in caplog.text
+
+
+async def test_panel_session_is_scoped_and_rotated_only_by_batch(caplog):
+    seen = []
+
+    def respond(request):
+        if request.method == "POST":
+            assert request.url.host == "panel.alkad.org"
+            assert "authorization" not in request.headers
+            seen.append((request.headers["cookie"], request.headers["x-xsrf-token"]))
+            response = batch([item("capture")])
+            return httpx2.Response(
+                200,
+                json=response.json(),
+                headers=[
+                    ("set-cookie", "pterodactyl_session=second; Secure; Path=/"),
+                    ("set-cookie", "XSRF-TOKEN=updated%3D; Secure; Path=/"),
+                    ("set-cookie", "other=ignored; Secure; Path=/"),
+                ],
+            )
+        assert "cookie" not in request.headers and "x-xsrf-token" not in request.headers
+        return httpx2.Response(
+            200,
+            content=b"\xff\xd8\xffimage",
+            headers={"set-cookie": "pterodactyl_session=untrusted; Secure; Path=/"},
+        )
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
+        api = Alkad.configured(http, settings("pterodactyl_session=personal\nXSRF-TOKEN=abc%2B%3D"))
+        assert await api.screenshots(SID)
+        await api.screenshots("76561198000000001")
+        assert "personal" not in repr(api.token) and "personal" not in caplog.text
+    assert seen == [
+        ("pterodactyl_session=personal; XSRF-TOKEN=abc%2B%3D", "abc+="),
+        ("pterodactyl_session=second; XSRF-TOKEN=updated%3D", "updated="),
+    ]
+
+
+async def test_incomplete_or_extra_panel_cookies_are_rejected():
+    async with httpx2.AsyncClient() as http:
+        for cookie in (
+            "pterodactyl_session=only",
+            "XSRF-TOKEN=only",
+            "remember_web_abc=123",
+            "pterodactyl_session=a; XSRF-TOKEN=a%0A",
+            "pterodactyl_session=a; XSRF-TOKEN=b; remember_web_abc=123",
+        ):
+            assert Alkad.configured(http, settings(cookie)) is None

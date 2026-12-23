@@ -1,4 +1,4 @@
-# Optional: use alongside compose.yaml only when the ALKAD API key is installed.
+# Optional: use alongside compose.yaml only when the ALKAD secret is installed.
 services:
   telegram:
     environment:
