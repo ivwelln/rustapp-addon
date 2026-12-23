@@ -20,6 +20,7 @@ from app.core.logging import configure_console_logging
 from app.db.session import open_database_sessions
 from app.services.moderation.kd_alerts import send_next_card
 from app.services.moderation.notifications import send_next_alert, send_next_notification
+from app.services.moderation.registration_alerts import send_next_batch
 from app.services.moderation.subscriptions import sync_subscriber_profiles
 from app.services.moderation.telegram_menu import Reply, route_update
 
@@ -85,6 +86,7 @@ async def dispatch(
         try:
             sent = await send_next_notification(sessions, http, token)
             card = await send_next_card(sessions, http, token)
+            batch = await send_next_batch(sessions, http, token)
             alerted = await send_next_alert(sessions, http, token)
         except (OSError, SQLAlchemyError) as exc:
             logger.warning("Telegram: очередь недоступна | %s", type(exc).__name__)
@@ -96,7 +98,7 @@ async def dispatch(
             continue
         if sent is not None:
             logger.info("Telegram: уведомление отправлено | решение=%d сообщение=%d", *sent)
-        await asyncio.sleep(1 if sent is not None or card or alerted else POLL_SECONDS)
+        await asyncio.sleep(1 if sent is not None or card or batch or alerted else POLL_SECONDS)
 
 
 async def run() -> None:

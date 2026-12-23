@@ -154,13 +154,13 @@ async def test_unknown_afk_player_gets_only_targeted_profile_and_bounded_retry()
         "late_cheat_report",
         "late_p11_report",
         "p11_kd_tied",
-        "p01_narrowed_during_preflight",
+        "p01_review_only",
         "p04_no_kd",
         "p04_after_combat_kd_blocker",
         "p13_whitelisted_victim",
         "p17_bow",
         "p18_returning",
-        "p18_date_missing",
+        "p18_legacy_pending",
     ],
 )
 async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
@@ -227,7 +227,7 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
         )
         feed = feed[:1]
     p11 = outcome in {"late_p11_report", "p11_kd_tied"}
-    p01 = outcome == "p01_narrowed_during_preflight"
+    p01 = outcome == "p01_review_only"
     if p01:
         profile["steam_data"] = {"signed_at": start - 500_000_000}
         feed = []
@@ -484,59 +484,23 @@ async def test_join_archive_decide_and_reconcile_timeout(outcome, caplog):
                 async with sessions.begin() as db:
                     job = await db.get(CollectionJob, (project, sid), with_for_update=True)
                     await collect(db, client, job, settings)
-            if p01:
-                query = select(Decision).where(Decision.project_id == project)
-                async with sessions() as db:
-                    decision = await db.scalar(query)
-                    assert decision.primary_pattern == "P02" and decision.state == "pending"
-                    assert decision.matches["P01"]["settings"]["tolerance_seconds"] == 259200
-
-                async def narrow_during_stats(request):
-                    if request.url.path.endswith("/stats"):
-                        async with sessions.begin() as db:
-                            await set_p01_tolerance(db, project, 60)
-
-                http.event_hooks["request"].append(narrow_during_stats)
-                before_delivery = True
-                await deliver(sessions, client, project, settings)
-                async with sessions() as db:
-                    assert (await db.scalar(query)).state == "pending"
-                await deliver(sessions, client, project, settings)
-                async with sessions() as db:
-                    assert (await db.scalar(query)).state == "recorded"
-                assert not submitted
-                return
-            if outcome.startswith("p18_"):
-                before_delivery = True
-                requests.clear()
+            if p01 or outcome.startswith("p18_"):
                 query = select(Decision).where(Decision.project_id == project)
                 async with sessions.begin() as db:
                     row = await db.scalar(query)
-                    assert row.primary_pattern == "P18" and row.state == "pending"
-                    if outcome == "p18_date_missing":
-                        profile["steam_data"] = {}
-                        cache = await db.get(PlayerPlaytime, (project, sid))
-                        cache.live_checked_at = now - 11_000
-                if outcome == "p18_date_missing":
-                    await deliver(sessions, client, project, settings)
-                    async with sessions() as db:
-                        row = await db.scalar(query)
-                        assert row.state == "cancelled"
-                        assert row.eligibility["outcome"] == "profile_changed"
-                    assert not submitted
-                    return
-                with pytest.raises(RustAppTimeoutError):
-                    await deliver(sessions, client, project, settings)
-                assert f"/players/{sid}/kill-feed" not in requests
-                assert len(submitted) == 1 and submitted[0]["reason"] == "Чит"
-                comment = submitted[0]["comment"]
-                assert ":P18 | Признак авторега" in comment
-                assert "10.02.2019 23:59:59 МСК" in comment and "06–10.02.2019" in comment
-                async with sessions.begin() as db:
-                    await reconcile(db, client, project, 163)
-                    await sync_bans(db, client, project)
-                    assert (await db.scalar(query)).state == "confirmed"
-                    assert not (await db.get(ReferenceBan, (project, 789))).eligible
+                    assert row.primary_pattern == ("P02" if p01 else "P18")
+                    assert row.action == "review" and row.state == "recorded"
+                    if p01:
+                        assert row.matches["P01"]["settings"]["tolerance_seconds"] == 259200
+                    if outcome == "p18_legacy_pending":
+                        row.state = "pending"
+                        row.action = "ban"
+                        row.matches = {"P18": {**row.matches["P18"], "settings": {"action": "ban"}}}
+                requests.clear()
+                await deliver(sessions, client, project, settings)
+                async with sessions() as db:
+                    assert (await db.scalar(query)).state == "recorded"
+                assert not submitted and not requests
                 return
             if outcome == "p17_bow":
                 before_delivery = True

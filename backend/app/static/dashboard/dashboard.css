@@ -464,3 +464,12 @@ button[data-glass-host] { font: 600 .86rem/1.1 var(--font); }
   .p01-inputs button { grid-column: 1 / -1; }
   .p01-presets button { min-height: 42px; }
 }
+
+.batch-list article { display: grid; gap: 5px; padding-top: 12px; border-top: 1px solid var(--border); }
+.batch-list article p { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.batch-list .p01-presets { margin-top: 4px; }
+.batch-list .setting-message { margin: 8px 0; color: var(--text); }
+.batch-editor { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); }
+.batch-editor label { min-width: 0; display: grid; gap: 4px; }
+.batch-editor :is(input, select) { width: 100%; font-size: 1rem; }
+.batch-editor .p01-presets { align-self: end; margin: 0; }

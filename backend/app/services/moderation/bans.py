@@ -21,7 +21,7 @@ from app.clients.rustapp.exceptions import (
 from app.clients.rustapp.moderation import Profile, is_player, read, results
 from app.core.config import ModerationSettings
 from app.crud.moderation import archive, claim_ban, now_ms
-from app.crud.moderation_control import autoban_enabled, project_patterns
+from app.crud.moderation_control import autoban_enabled
 from app.crud.player_data import known_sessions
 from app.crud.players import whitelist_for_playtime, whitelisted
 from app.crud.presence import player_is_afk, presence_is_current, save_presence
@@ -48,11 +48,14 @@ from app.services.moderation.eligibility import (
 )
 from app.services.moderation.evaluate import (
     KILL_PATTERNS,
-    MANUAL_KD,
+    MANUAL,
+    MANUAL_REG,
     PRIORITY,
+    REGISTRATION,
     current_match,
     describe,
     has_ranged_evidence,
+    outcome,
 )
 from app.services.moderation.facts import MINUTE
 from app.services.moderation.patterns.private_profile_location import matches_network
@@ -102,8 +105,8 @@ async def usable_ban(db: AsyncSession, project: int, ban: dict) -> bool:
         # An edited panel comment must not turn a registration-derived ban into a manual seed.
         decision = await db.scalar(query.where(Decision.external_id == ban["id"]))
     return decision is None or (
-        decision.verdict != "false_positive"
-        and decision.primary_pattern not in {"P01", "P02", "P18"}
+        decision.verdict not in {"false_positive", "inconclusive"}
+        and decision.primary_pattern not in REGISTRATION | {MANUAL_REG}
         and has_ranged_evidence(
             decision.primary_pattern, decision.matches.get(decision.primary_pattern, {})
         )
@@ -256,10 +259,9 @@ async def player_bans(
 
 
 async def valid_reference(
-    db: AsyncSession, client: RustAppClient, project: int, pattern: str, evidence: dict
+    db: AsyncSession, client: RustAppClient, project: int, evidence: dict
 ) -> int | None:
-    ids = [ban["id"] for ban in evidence["bans"]] if pattern == "P02" else evidence["prior_bans"]
-    for ban_id in ids:
+    for ban_id in evidence["prior_bans"]:
         known = await db.get(ReferenceBan, (project, ban_id))
         if known is not None and await whitelisted(db, project, known.steam_id):
             continue
@@ -409,6 +411,12 @@ async def deliver(
         )
         if row is None:
             return
+        # A previous image may have queued a ban solely on registration evidence.
+        if row.primary_pattern in REGISTRATION:
+            row.primary_pattern, row.action = outcome(row.matches)
+            if row.action != "ban":
+                row.state = "recorded"
+                return
         sid = row.steam_id
         key = row.id
         if row.verdict in ("false_positive", "inconclusive"):
@@ -451,24 +459,19 @@ async def deliver(
         if live is None:
             defer_session_check(row, diagnostic)
             return
-        rules = await project_patterns(db, project, settings.patterns)
+        rules = settings.patterns
         allowed = {
             code: match
             for code, match in row.matches.items()
-            if getattr(rules, code).action == "ban"
+            if code not in REGISTRATION and getattr(rules, code).action == "ban"
             and current_match(code, match, rules)
         }
-        if "P01" not in allowed:
-            allowed.pop("P02", None)
         blockers = []
         codes = iter(PRIORITY)
 
         async def next_candidate() -> tuple[str, int | None] | None:
             for code in codes:
-                if code not in allowed or code == "P01":
-                    continue
-                if code == "P18" and profile.signed_at != allowed[code]["evidence"]["signed_at"]:
-                    blockers.append("profile_changed")
+                if code not in allowed:
                     continue
                 if code == "P11":
                     if live.started_at != allowed[code]["evidence"].get("session_started_at"):
@@ -484,9 +487,9 @@ async def deliver(
                     blockers.append("profile_changed")
                     continue
                 reference_ban_id = None
-                if code in {"P02", "P04"}:
+                if code == "P04":
                     reference_ban_id = await valid_reference(
-                        db, client, project, code, allowed[code]["evidence"]
+                        db, client, project, allowed[code]["evidence"]
                     )
                     if reference_ban_id is None:
                         blockers.append("reference_ban_unavailable")
@@ -589,9 +592,6 @@ async def deliver(
                 cancel_ban(row, "session_changed")
                 return
             live = refreshed
-        if pattern == "P18" and profile.signed_at != allowed[pattern]["evidence"]["signed_at"]:
-            cancel_ban(row, "profile_changed")
-            return
         if pattern == "P13" and (
             not profile.private_without_date
             or not matches_network(profile.network, settings.patterns.P13)
@@ -615,13 +615,6 @@ async def deliver(
             if not enabled:
                 claimed.state = "pending"
                 return
-            if pattern == "P02":
-                # The settings row is now locked until the PUT completes. A change during
-                # RustApp preflight must not dispatch the previously selected reference.
-                latest = await project_patterns(db, project, settings.patterns)
-                if latest.P01 != rules.P01 or claimed.matches.get("P01") != allowed["P01"]:
-                    claimed.state = "pending"
-                    return
             if trusted or claimed.verdict in ("false_positive", "inconclusive"):
                 cancel_ban(claimed, "whitelisted" if trusted else "review_rejected")
                 return
@@ -747,8 +740,8 @@ async def reconcile(
             reference_ban_id=row.reference_ban_id,
         )
         notice = None
-        if row.primary_pattern == MANUAL_KD:
-            notice_id = row.matches[MANUAL_KD]["evidence"]["notice_id"]
+        if row.primary_pattern in MANUAL:
+            notice_id = row.matches[row.primary_pattern]["evidence"]["notice_id"]
             notice = await db.get(TelegramKDNotice, notice_id, with_for_update=True)
             if notice:
                 # The confirmed notification below supersedes any queued progress update.

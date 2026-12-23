@@ -20,7 +20,7 @@ from app.models import Decision
 from app.models.moderation import TelegramKDNotice as Notice
 from app.services.moderation.bans import ban_request
 from app.services.moderation.collect import fetch_profile
-from app.services.moderation.evaluate import KD_COMMENT, MANUAL_KD
+from app.services.moderation.evaluate import KD_COMMENT, MANUAL_KD, MANUAL_REG
 from app.services.research.playtime import DAY
 
 logger = logging.getLogger(__name__)
@@ -122,7 +122,7 @@ async def prepare(db: AsyncSession, client: RustAppClient, card: Notice) -> Deci
             matches={},
         )
         db.add(row)
-    row.primary_pattern = MANUAL_KD
+    row.primary_pattern = MANUAL_REG if card.kind == "registration" else MANUAL_KD
     row.action = "ban"
     row.state = "sending"
     row.reference_ban_id = None
@@ -131,7 +131,7 @@ async def prepare(db: AsyncSession, client: RustAppClient, card: Notice) -> Deci
     row.eligibility = None
     row.matches = {
         **row.matches,
-        MANUAL_KD: {
+        row.primary_pattern: {
             "at": card.created_at,
             "settings": {"action": "ban", "version": 1},
             "evidence": {
@@ -174,7 +174,7 @@ async def process_card_action(
         if row is None:
             return False
         key, notice, sid = row.id, card.id, row.steam_id
-        body = ban_request(key, MANUAL_KD, sid, row.ban_ip, KD_COMMENT)
+        body = ban_request(key, row.primary_pattern, sid, row.ban_ip, KD_COMMENT)
     # Commit sending before the PUT. On timeout only reconciliation may confirm it;
     # a retry or a second subscriber must never cause a duplicate PUT.
     try:

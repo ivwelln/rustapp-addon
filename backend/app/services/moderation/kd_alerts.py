@@ -1,4 +1,4 @@
-"""Private K/D cards, built from already collected data, never from callback input."""
+"""Private K/D and registration cards, built from collected data, never from callback input."""
 
 from datetime import UTC, datetime
 
@@ -20,7 +20,9 @@ from app.models import (
     TelegramSubscription,
 )
 from app.models.moderation import TelegramKDNotice as Notice
+from app.services.moderation.evaluate import REGISTRATION, describe
 from app.services.moderation.facts import Session
+from app.services.moderation.patterns.autoregistration import MSK
 from app.services.moderation.subscriptions import unsubscribe
 from app.services.moderation.weapons import RANGED_WEAPONS
 from app.services.research.playtime import DAY
@@ -140,7 +142,44 @@ def format_card(
     return "\n".join(lines)[:3500]
 
 
+def registration_header(matches: dict) -> str:
+    codes = [c for c in ("P18", "P19", "P02", "P01") if c in matches]
+    signed = matches[codes[0]]["evidence"]["signed_at"]
+    registered = datetime.fromtimestamp(signed / 1000, MSK)
+    priority = any(matches[c]["settings"]["action"] == "review" for c in codes)
+    lines = [
+        "🔎 Возможный авторег · " + ("приоритетная проверка" if priority else "наблюдение"),
+        f"Регистрация Steam: {registered:%d.%m.%Y %H:%M:%S} МСК",
+    ]
+    for code in codes:
+        match = matches[code]
+        if code == "P01":
+            info = match["evidence"]
+            closest = min(info["bans"], key=lambda b: abs(b["signed_at"] - signed))
+            gap = abs(closest["signed_at"] - signed) / 1000
+            trial = " (тест ±120 с)" if info.get("trial_seconds") else ""
+            lines.append(f"P01{trial}: ближайший бан №{closest['id']} · разница {gap:g} с")
+        else:
+            lines.append(f"{code}: {describe(code, match)}")
+    lines.append("Совпадение даты не доказывает нарушение. По нему автобана нет.\n")
+    return "\n".join(lines)
+
+
+async def queue_registration_cards(
+    db: AsyncSession, session: Session, at: int, matches: dict
+) -> None:
+    if REGISTRATION.intersection(matches):
+        await queue_player_cards(db, session, at, matches)
+
+
 async def queue_kd_cards(db: AsyncSession, session: Session, at: int) -> None:
+    await queue_player_cards(db, session, at, None)
+
+
+async def queue_player_cards(
+    db: AsyncSession, session: Session, at: int, registration: dict | None
+) -> None:
+    kind = "registration" if registration else "kd"
     project, sid = session.project_id, session.steam_id
     # Lock only the subscription rows we actually need to deliver to.
     existing = (
@@ -151,6 +190,7 @@ async def queue_kd_cards(db: AsyncSession, session: Session, at: int) -> None:
             Notice.server_id == session.server_id,
             Notice.connected_at == session.connected_at,
             Notice.chat_id == TelegramSubscription.chat_id,
+            Notice.kind == kind,
         )
         .exists()
     )
@@ -171,7 +211,7 @@ async def queue_kd_cards(db: AsyncSession, session: Session, at: int) -> None:
             .order_by(CombatKill.at.desc(), CombatKill.event_id.desc())
         )
     )
-    if len(kills) <= 5:
+    if not registration and len(kills) <= 5:
         return
     deaths = (
         await db.execute(
@@ -184,7 +224,7 @@ async def queue_kd_cards(db: AsyncSession, session: Session, at: int) -> None:
             .order_by(CombatDeath.at.desc())
         )
     ).all()
-    if not high_kd(len(kills), len(deaths)):
+    if not registration and not high_kd(len(kills), len(deaths)):
         return
     bans = (
         await db.execute(
@@ -208,6 +248,8 @@ async def queue_kd_cards(db: AsyncSession, session: Session, at: int) -> None:
         if times.annual_before == times.live_started_at and project_ms is not None:
             project_ms += times.live_ms
     card = format_card(session, at, responses or {}, kills, deaths, bans, project_ms)
+    if registration:
+        card = (registration_header(registration) + "\n" + card)[:4000]
     chats = list(await db.scalars(subscribers.with_for_update()))
     if chats:
         await db.execute(
@@ -222,6 +264,7 @@ async def queue_kd_cards(db: AsyncSession, session: Session, at: int) -> None:
                         created_at=at,
                         chat_id=chat,
                         card=card,
+                        kind=kind,
                     )
                     for chat in chats
                 ]

@@ -69,7 +69,7 @@ def test_registration_requires_same_prior_ban_for_both_rules():
     assert outcome({"P01": result["P01"]}) == ("P01", "observe")
     ctx = replace(ctx, bans=(Ban(3, "recent", START - 60 * MINUTE, 72345, 163, True),))
     result = evaluate(ctx, rules, entry=True)
-    assert outcome(result) == ("P02", "ban")
+    assert outcome(result) == ("P02", "review")
     assert result["P02"]["evidence"]["bans"][0]["id"] == 3
     result = evaluate(ctx, Patterns.model_validate({"P01": {"action": "off"}}), entry=True)
     assert "P02" not in result
@@ -439,7 +439,7 @@ def test_autoregistration_window(signed_at, expected):
     assert bool(result) is expected
     assert not evaluate(ctx, rules, entry=False)
     if expected:
-        assert outcome(result) == ('P18', 'ban')
+        assert outcome(result) == ('P18', 'review')
         assert 'P18' not in KILL_PATTERNS
         assert current_match('P18', result['P18'], rules)
         assert result['P18']['evidence'] == {'signed_at': signed_at}
@@ -450,11 +450,36 @@ def test_autoregistration_window(signed_at, expected):
 def test_autoregistration_does_not_enable_first_join_rules_on_reconnect():
     signed_at = 1549400400000
     prior = Ban(7, 'other', START - 1, signed_at, 163, True)
-    ctx = replace(example(), signed_at=signed_at, bans=(prior,))
-    assert outcome(evaluate(ctx, Patterns(), entry=True)) == ('P18', 'ban')
+    ctx = replace(example(), signed_at=signed_at, bans=(prior,), private_without_date=False)
+    assert outcome(evaluate(ctx, Patterns(), entry=True)) == ('P18', 'review')
     returning = replace(ctx, first_join=False)
     assert set(evaluate(returning, Patterns(), entry=True)) == {'P18'}
     licensed = replace(ctx, session=ctx.session.model_copy(update={'is_license': True}))
     assert not evaluate(licensed, Patterns(), entry=True)
     off = Patterns.model_validate({'P18': {'action':'off'}})
     assert not evaluate(returning, off, entry=True)
+
+
+def test_p01_trial_cannot_supply_a_recent_ban_to_p02():
+    rules = Patterns()
+    for gap in (60_001, 85_000, 100_000, 102_000, 120_000, 120_001):
+        recent = Ban(1, 'other', START - 1, 12345 + gap, 163, True)
+        facts = replace(example(), bans=(recent,), private_without_date=False)
+        matches = evaluate(facts, rules, entry=True)
+        if gap > 120_000:
+            assert not matches
+            continue
+        assert set(matches) == {'P01'} and outcome(matches) == ('P01', 'observe')
+        assert not current_match('P01', matches['P01'], rules)
+        assert not evaluate(replace(facts, first_join=False), rules, entry=True)
+        old = Ban(2, 'old', START - 35 * 24 * 60 * MINUTE, 12345, 163, True)
+        actual = evaluate(replace(facts, bans=(recent, old)), rules, entry=True)
+        assert set(actual) == {'P01'} and actual['P01']['evidence']['bans'][0]['id'] == 2
+
+
+
+def test_registration_does_not_suppress_independent_bans():
+    legacy = {"settings": {"action": "ban"}}
+    for code in ("P01", "P02", "P18", "P19"):
+        assert outcome({code: legacy}) == (code, "review")
+        assert outcome({code: legacy, "P17": legacy}) == ("P17", "ban")

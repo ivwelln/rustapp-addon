@@ -1,5 +1,5 @@
 from app.models import Decision
-from app.services.moderation.evaluate import MANUAL_KD, PRIORITY, describe
+from app.services.moderation.evaluate import MANUAL, PRIORITY, describe
 
 KILL_FIELDS = (
     "id",
@@ -13,6 +13,10 @@ KILL_FIELDS = (
 )
 EVIDENCE_FIELDS = (
     "signed_at",
+    "trial_seconds",
+    "batch_id",
+    "start_s",
+    "end_s",
     "first_seen",
     "connected_at",
     "joined_at",
@@ -50,6 +54,10 @@ RULE_FIELDS = (
 
 def reason(decision: Decision) -> str:
     if decision.primary_pattern == "P01":
+        evidence = decision.matches.get("P01", {}).get("evidence", {})
+        if evidence.get("trial_seconds"):
+            gap = min(abs(b["signed_at"] - evidence["signed_at"]) for b in evidence["bans"])
+            return f"Тест P01 ±{evidence['trial_seconds']} с · разница {gap / 1000:g} с · без P02"
         return "Совпадение даты регистрации Steam с ранее заблокированным аккаунтом"
     match = decision.matches.get(decision.primary_pattern)
     if not match:
@@ -80,7 +88,7 @@ def decision_summary(decision: Decision) -> dict:
 
 def decision_details(decision: Decision, *, public: bool = False) -> dict:
     rules = []
-    for code in (*PRIORITY, MANUAL_KD):
+    for code in (*PRIORITY, *MANUAL):
         if code not in decision.matches:
             continue
         match = decision.matches[code]

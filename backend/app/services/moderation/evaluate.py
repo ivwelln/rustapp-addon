@@ -1,6 +1,7 @@
-from app.services.moderation.facts import Facts, Patterns
+from app.services.moderation.facts import P01_TRIAL_SECONDS, Facts, Patterns
 from app.services.moderation.patterns import (
     autoregistration,
+    batches,
     bow_kill,
     first_hour_kills,
     headshot_kill_ratio,
@@ -22,12 +23,15 @@ KILL_PATTERNS = frozenset(
     {"P03", "P05", "P06", "P07", "P09", "P10", "P11", "P12", "P13", "P14", "P15", "P16", "P17"}
 )
 
+REGISTRATION = frozenset({"P01", "P02", "P18", "P19"})
 MANUAL_KD = "KD"
+MANUAL_REG = "REG"
+MANUAL = (MANUAL_KD, MANUAL_REG)
 KD_COMMENT = "Заблокирован по оповещению"
 
 # Prefer the specific registration window over a less specific P01/P02 match.
 PRIORITY = (
-    "P18", "P02", "P06", "P05", "P03", "P07", "P04", "P09", "P10",
+    "P18", "P19", "P02", "P06", "P05", "P03", "P07", "P04", "P09", "P10",
     "P11", "P12", "P13", "P14", "P15", "P16", "P17", "P01",
 )
 
@@ -44,8 +48,13 @@ def has_ranged_evidence(code: str, match: dict) -> bool:
 
 def current_match(code: str, match: dict, rules: Patterns) -> bool:
     evidence = match["evidence"]
+    if code == "P19":
+        return batches.evaluate(evidence.get("signed_at"), rules.P19) == {
+            "settings": match["settings"], "evidence": evidence,
+        }
     return (
-        match["settings"] == getattr(rules, code).model_dump()
+        not (code == "P01" and "trial_seconds" in evidence)
+        and match["settings"] == getattr(rules, code).model_dump()
         and has_ranged_evidence(code, match)
         and (code != "P18" or autoregistration.matches(evidence.get("signed_at")))
         and (code != "P17" or all(
@@ -93,6 +102,22 @@ def evaluate(facts: Facts, rules: Patterns, *, entry: bool) -> dict:
         rule = getattr(rules, code)
         if evidence and rule.action != "off":
             results[code] = {"at": facts.at, "settings": rule.model_dump(), "evidence": evidence}
+    if entry and (batch := batches.evaluate(facts.signed_at, rules.P19)):
+        results["P19"] = {"at": facts.at, **batch}
+    # Shadow evidence never goes through P02 or displaces a real match on the next poll.
+    if (
+        entry and facts.first_join and rules.P01.action != "off"
+        and "P01" not in results and rules.P01.tolerance_seconds < P01_TRIAL_SECONDS
+    ):
+        trial = rules.P01.model_copy(
+            update={"action": "observe", "tolerance_seconds": P01_TRIAL_SECONDS}
+        )
+        if extra := steam_registration_match.evaluate(facts, trial):
+            results["P01"] = {
+                "at": facts.at,
+                "settings": trial.model_dump(),
+                "evidence": {**extra, "trial_seconds": P01_TRIAL_SECONDS},
+            }
     return results
 
 
@@ -102,13 +127,7 @@ def outcome(matches: dict) -> tuple[str, str]:
             if code not in matches:
                 continue
             configured = matches[code]["settings"]["action"]
-            if code == "P01" and configured == "ban":
-                configured = "observe"
-            if (
-                code == "P02"
-                and configured == "ban"
-                and matches["P01"]["settings"]["action"] != "ban"
-            ):
+            if code in REGISTRATION and configured == "ban":
                 configured = "review"
             if configured == action:
                 return code, action
@@ -116,12 +135,15 @@ def outcome(matches: dict) -> tuple[str, str]:
 
 
 def describe(code: str, match: dict, *, reference_ban_id: int | None = None) -> str:
-    if code == MANUAL_KD:
+    if code in MANUAL:
         return KD_COMMENT
     data = match["evidence"]
     config = match["settings"]
     reports = data.get("reports", [])
     report_note = f". Репортов за чит: {len(reports)}" if reports else ""
+    if code == "P19":
+        window = batches.period(data["start_s"], data["end_s"])
+        return f"Возможный авторег: регистрация Steam в интервале №{data['batch_id']} · {window}"
     if code == "P18":
         return autoregistration.describe(data["signed_at"])
     if code == "P02":

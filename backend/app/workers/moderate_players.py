@@ -4,6 +4,7 @@ import logging
 import httpx2
 from pydantic import ValidationError
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.clients.rustapp.client import RustAppClient, create_rustapp_http_client
 from app.clients.rustapp.exceptions import (
@@ -24,6 +25,7 @@ from app.services.moderation.bans import deliver, reconcile, sync_bans
 from app.services.moderation.collect import collect
 from app.services.moderation.eligibility import hours_proof_is_current
 from app.services.moderation.kd_actions import process_card_action
+from app.services.moderation.registration_scan import scan
 
 logger = logging.getLogger(__name__)
 BAN_SYNC_SECONDS = 5 * 60
@@ -145,6 +147,11 @@ async def run() -> None:
                             settings.server_id,
                             cached_only=True,
                         )
+                    try:
+                        async with sessions.begin() as db:
+                            await scan(db, project)
+                    except (SQLAlchemyError, ValueError, OSError) as exc:
+                        logger.warning("P20: анализ отложен до сверки | %s", type(exc).__name__)
                 async with sessions.begin() as db:
                     job = None
                     afk_job = None

@@ -12,8 +12,14 @@ from app.crud.player_data import save_response
 from app.models.moderation import CollectionJob, CombatKill, Decision, Observation, ReferenceBan
 from app.models.player import Player
 from app.models.player_data import PlayerPresence, PlayerReport
-from app.services.moderation.evaluate import current_match, describe, outcome
-from app.services.moderation.facts import MINUTE, Ban, Kill, Patterns, Session
+from app.services.moderation.evaluate import (
+    MANUAL_REG,
+    REGISTRATION,
+    current_match,
+    describe,
+    outcome,
+)
+from app.services.moderation.facts import MINUTE, P01_TRIAL_SECONDS, Ban, Kill, Patterns, Session
 
 logger = logging.getLogger(__name__)
 
@@ -213,7 +219,7 @@ async def reference_bans(
     cutoff = session.connected_at - rules.P04.minutes * MINUTE
     query = ReferenceBan.at.between(cutoff, session.connected_at)
     if signed_at is not None:
-        width = rules.P01.tolerance_seconds * 1000
+        width = max(P01_TRIAL_SECONDS, rules.P01.tolerance_seconds) * 1000
         query = or_(query, ReferenceBan.signed_at.between(signed_at - width, signed_at + width))
     trusted = (
         select(Player.steam_id)
@@ -224,12 +230,28 @@ async def reference_bans(
         )
         .exists()
     )
+    # Eligibility was cached at sync time, but the verdict may have changed since then.
+    rejected = (
+        select(Decision.id)
+        .where(
+            Decision.project_id == ReferenceBan.project_id,
+            Decision.steam_id == ReferenceBan.steam_id,
+            Decision.external_id == ReferenceBan.ban_id,
+            Decision.state == "confirmed",
+            or_(
+                Decision.verdict.in_(("false_positive", "inconclusive")),
+                Decision.primary_pattern.in_(REGISTRATION | {MANUAL_REG}),
+            ),
+        )
+        .exists()
+    )
     records = await db.scalars(
         select(ReferenceBan)
         .where(
             ReferenceBan.project_id == project,
             ReferenceBan.eligible,
             ~trusted,
+            ~rejected,
             ReferenceBan.steam_id != session.steam_id,
             query,
         )

@@ -106,6 +106,15 @@ async def test_live_p01_bounds_and_dependent_evidence():
             matches = evaluate(facts, rules, entry=True)
             assert [b["id"] for b in matches["P02"]["evidence"]["bans"]] == [2, 3]
             await save_decision(db, session, matches, rules)
+            db.add(Decision(
+                project_id=project, steam_id=str(int(session.steam_id) + 2),
+                server_id=163, connected_at=session.connected_at - 2000, primary_pattern="P05",
+                external_id=2, action="ban", state="confirmed", matches={}, verdict="inconclusive",
+            ))
+            filtered = await reference_bans(db, project, signed, session, rules)
+            # The query also loads recent P04 references outside the P01 tolerance.
+            updated = evaluate(replace(facts, bans=filtered), rules, entry=True)
+            assert [b["id"] for b in updated["P01"]["evidence"]["bans"]] == [3]
             await set_p01_tolerance(db, project, 0)
         async with sessions.begin() as db:
             rules = await project_patterns(db, project, defaults)
@@ -116,7 +125,9 @@ async def test_live_p01_bounds_and_dependent_evidence():
             fresh = evaluate(other, rules, entry=True)
             assert set(fresh) == {"P04"}
             await save_decision(db, session, fresh, rules)
-            row = await db.scalar(select(Decision).where(Decision.project_id == project))
+            row = await db.scalar(select(Decision).where(
+                Decision.project_id == project, Decision.steam_id == session.steam_id
+            ))
             assert set(row.matches) == {"P04"} and row.primary_pattern == "P04"
     finally:
         await engine.dispose()

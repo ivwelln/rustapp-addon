@@ -221,6 +221,25 @@ async def test_public_dashboard_edits_settings_from_same_origin(monkeypatch):
                 True, 150, 0
             )
             assert before["p01_tolerance_seconds"] == 60
+            batches = f"{root}/registration-batches"
+            batch = {"start_s": 1700000000, "end_s": 1700000003, "mode": "observe"}
+            assert (await client.put(batches, json=batch)).status_code == 403
+
+            async def change(**patch):
+                return await client.put(batches, headers=headers, json={**batch, **patch})
+
+            assert (await change(mode="ban")).status_code == 422
+            assert (await change(end_s=1699999999)).status_code == 422
+            result = (await change()).json()["registration_batches"]
+            assert len(result) == 1 and result[0]["mode"] == "observe"
+            assert (await change()).status_code == 409
+            key = result[0]["id"]
+            assert (await change(id=key, revision=1, mode="review")).status_code == 200
+            assert (await change(id=key, revision=1, mode="remove")).status_code == 409
+            result = (await client.get(root)).json()["registration_batches"]
+            assert result[0]["mode"] == "review"
+            result = await change(id=key, revision=2, mode="remove")
+            assert result.json()["registration_batches"] == []
             edits = (
                 ("autoban", {"enabled": False}, "autoban_enabled", False),
                 ("poll-interval", {"seconds": 45}, "poll_seconds", 45),
