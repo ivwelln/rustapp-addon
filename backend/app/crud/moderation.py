@@ -279,10 +279,15 @@ async def save_decision(db: AsyncSession, session: Session, matches: dict, rules
     previous = {
         code: match for code, match in decision.matches.items() if current_match(code, match, rules)
     }
+    # P02 depends on the exact P01 window, even when P02's own settings did not change.
+    if "P01" not in previous:
+        previous.pop("P02", None)
     if decision.joined_at is None:
         decision.joined_at = session.joined_at
     decision.matches = {**matches, **previous}
     decision.primary_pattern, decision.action = outcome(decision.matches)
+    if decision.state == "pending" and decision.action != "ban":
+        decision.state = "recorded"
     enforce = decision.action == "ban" and await autoban_enabled(db, session.project_id)
     if not enforce and decision.action == "ban" and decision.primary_pattern != previous_primary:
         await db.flush()

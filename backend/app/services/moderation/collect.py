@@ -10,7 +10,7 @@ from app.clients.rustapp.exceptions import RustAppHTTPError, RustAppResponseErro
 from app.clients.rustapp.moderation import Profile, parse_cheat_report, parse_kill, read, results
 from app.core.config import ModerationSettings
 from app.crud.moderation import archive, now_ms, reference_bans, save_decision, save_kill
-from app.crud.moderation_control import player_poll_seconds
+from app.crud.moderation_control import player_poll_seconds, project_patterns
 from app.crud.player_data import known_sessions, save_ip, save_reports
 from app.crud.players import upsert_player_client_kinds, whitelist_for_playtime, whitelisted
 from app.crud.presence import PRESENT, observe_server, presence_is_current
@@ -378,7 +378,7 @@ async def collect(
     )
     start = active_since
     end = now
-    rules = settings.patterns
+    rules = await project_patterns(db, project, settings.patterns)
     span = (
         max(
             rule.minutes

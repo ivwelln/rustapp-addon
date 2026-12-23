@@ -2,6 +2,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     BigInteger,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Identity,
@@ -24,6 +25,10 @@ class ModerationControl(Base):
     project_id: Mapped[int] = mapped_column(primary_key=True)
     autoban_enabled: Mapped[bool] = mapped_column(server_default=true())
     poll_seconds: Mapped[int] = mapped_column(server_default="150")
+    p01_tolerance_seconds: Mapped[int | None]
+    __table_args__ = (
+        CheckConstraint("p01_tolerance_seconds BETWEEN 0 AND 259200", name="ck_p01_tolerance"),
+    )
 
 
 class CollectionJob(Base):

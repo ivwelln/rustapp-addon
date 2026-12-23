@@ -21,7 +21,7 @@ from app.clients.rustapp.exceptions import (
 from app.clients.rustapp.moderation import Profile, is_player, read, results
 from app.core.config import ModerationSettings
 from app.crud.moderation import archive, claim_ban, now_ms
-from app.crud.moderation_control import autoban_enabled
+from app.crud.moderation_control import autoban_enabled, project_patterns
 from app.crud.player_data import known_sessions
 from app.crud.players import whitelist_for_playtime, whitelisted
 from app.crud.presence import player_is_afk, presence_is_current, save_presence
@@ -451,11 +451,12 @@ async def deliver(
         if live is None:
             defer_session_check(row, diagnostic)
             return
+        rules = await project_patterns(db, project, settings.patterns)
         allowed = {
             code: match
             for code, match in row.matches.items()
-            if getattr(settings.patterns, code).action == "ban"
-            and current_match(code, match, settings.patterns)
+            if getattr(rules, code).action == "ban"
+            and current_match(code, match, rules)
         }
         if "P01" not in allowed:
             allowed.pop("P02", None)
@@ -493,7 +494,7 @@ async def deliver(
         candidate = await next_candidate()
         if candidate is None:
             stale = any(
-                not current_match(code, match, settings.patterns)
+                not current_match(code, match, rules)
                 for code, match in row.matches.items()
             )
             if stale:
@@ -608,6 +609,13 @@ async def deliver(
             if not enabled:
                 claimed.state = "pending"
                 return
+            if pattern == "P02":
+                # The settings row is now locked until the PUT completes. A change during
+                # RustApp preflight must not dispatch the previously selected reference.
+                latest = await project_patterns(db, project, settings.patterns)
+                if latest.P01 != rules.P01 or claimed.matches.get("P01") != allowed["P01"]:
+                    claimed.state = "pending"
+                    return
             if trusted or claimed.verdict in ("false_positive", "inconclusive"):
                 cancel_ban(claimed, "whitelisted" if trusted else "review_rejected")
                 return
