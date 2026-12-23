@@ -136,6 +136,7 @@ async def test_scan_unique_independent_bans_delivery_and_review(authorize):
         def telegram(request):
             msg = json.loads(request.content)
             assert msg["chat_id"] == chat and "Без активного бана: 1" in msg["text"]
+            assert msg["parse_mode"] == "HTML" and "<pre>" in msg["text"]
             assert len(msg["reply_markup"]["inline_keyboard"]) == 3
             return httpx2.Response(200, json={"ok": True, "result": {"message_id": 7}})
 
