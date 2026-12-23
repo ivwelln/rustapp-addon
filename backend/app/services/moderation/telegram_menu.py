@@ -22,8 +22,10 @@ from app.crud.telegram_access import PERMISSIONS, access, try_activation
 from app.models import Decision, RustAppRequest
 from app.services.dashboard.decisions import decision_details
 from app.services.moderation.kd_alerts import ScreenshotRefreshes, request_action
+from app.services.moderation.patterns.autoregistration import MSK
 from app.services.moderation.registration_alerts import handle_batch
 from app.services.moderation.subscriptions import handle_subscription
+from app.services.moderation.telegram_format import count, number, reason_text, table, text
 
 logger = logging.getLogger(__name__)
 POLL_OPTIONS = (10, 30, 60, 90, 120, 150)
@@ -94,8 +96,8 @@ def private_sender(message: dict, sender: object) -> int | None:
 
 INVITE = (
     "🔐 Для работы с ботом нужна активация.\n\n"
-    "Получите персональный ключ у владельца проекта и отправьте его сюда одним сообщением. "
-    "Команда не нужна. Не передавайте ключ другим людям."
+    "Отправьте сюда ключ от владельца проекта. Команда не нужна. "
+    "Не передавайте ключ другим людям."
 )
 DENIED = "Действие недоступно. Проверьте права через /menu."
 
@@ -121,24 +123,26 @@ def required(action: str) -> str | None:
 
 
 async def home(db: AsyncSession, project: int, rights: list[str]) -> View:
-    lines = [f"Управление RustApp · проект №{project}"]
+    lines = [f"<b>Управление RustApp</b> · №{project}", ""]
     keyboard = []
     if "autoban" in rights:
         enabled = await autoban_enabled(db, project)
-        lines.append(f"Автобаны: {'включены' if enabled else 'выключены'}")
+        state = "🟢 Включены" if enabled else "⚪ Выключены"
+        lines.append(f"Автобаны   {state}")
         keyboard.append([button("Выключить автобаны", "autoban:off") if enabled
                          else button("Включить автобаны", "autoban:on")])
     if "interval" in rights:
         seconds = await player_poll_seconds(db, project)
-        lines.append(f"Интервал проверок: {seconds} с")
-        keyboard.append([button("Интервал проверок", "interval")])
+        lines.append(f"Проверка игроков   <b>каждые {seconds} с</b>")
+        keyboard.append([button("⏱ Интервал проверок", "interval")])
     if "stats" in rights:
-        keyboard.append([button("Новые игроки", "growth:7"), button("Запросы RustApp", "stats")])
+        keyboard.append([button("📈 Новые игроки", "growth:7"), button("📊 Запросы", "stats")])
     if "decisions" in rights:
-        keyboard.append([button("Последние решения", "decisions"), button("Выданные баны", "bans")])
-    lines.append("\nВаши права:")
-    lines.extend(f"• {label}" for code, label in PERMISSIONS.items() if code in rights)
-    return View("\n".join(lines), keyboard or None)
+        keyboard.append([button("📋 Решения", "decisions"), button("🚫 Баны", "bans")])
+    if not keyboard:
+        lines.append("Вам доступны уведомления. Действия — в полученных карточках.")
+    keyboard.append([button("Мои права", "rights")])
+    return View("\n".join(lines).rstrip(), keyboard)
 
 
 async def intervals(db: AsyncSession, project: int, *, saved: bool = False) -> View:
@@ -147,9 +151,9 @@ async def intervals(db: AsyncSession, project: int, *, saved: bool = False) -> V
         button(f"{'✓ ' if value == seconds else ''}{value} с", f"interval:{value}")
         for value in POLL_OPTIONS
     ]
-    message = "Интервал сохранён." if saved else "Выберите новый интервал плановых проверок."
+    message = "✅ Интервал сохранён" if saved else "⏱ Проверка игроков"
     return View(
-        f"{message}\nТекущий интервал: {seconds} с.",
+        f"<b>{message}</b>\nТекущий интервал: {seconds} с.",
         [choices[:3], choices[3:], [button("‹ Меню", "menu")]],
     )
 
@@ -167,11 +171,12 @@ async def request_stats(db: AsyncSession) -> View:
             ).where(at.between(now - timedelta(days=1), now))
         )
     ).one()
+    stats = table([("1 мин", count(minute)), ("15 мин", count(quarter)),
+                   ("1 час", count(hour)), ("24 часа", count(day))])
     return View(
-        f"Запросы к RustApp · счётчики этой установки\n\n"
-        f"За 1 минуту: {minute}\nЗа 15 минут: {quarter}\nЗа час: {hour}\nЗа сутки: {day}\n\n"
-        f"Обновлено: {now:%H:%M:%S} UTC",
-        [[button("Обновить", "stats"), button("‹ Меню", "menu")]],
+        f"<b>📊 Запросы к RustApp</b>\n{stats}\n"
+        f"<i>Все проекты · {now.astimezone(MSK):%H:%M:%S} МСК</i>",
+        [[button("↻ Обновить", "stats"), button("‹ Меню", "menu")]],
     )
 
 
@@ -179,42 +184,38 @@ def format_day(day: str) -> str:
     return date.fromisoformat(day).strftime("%d.%m")
 
 
-def format_count(count: int) -> str:
-    return f"{count:,}".replace(",", " ")
-
-
 async def player_growth_stats(db: AsyncSession, project: int, days: int) -> View:
     history = await project_player_growth(db, project, datetime.now(UTC))
     period = history[-days:]
     known = [item["delta"] for item in period if item["delta"] is not None]
     last = next((item for item in reversed(history) if item["players"] is not None), None)
-    lines = [
-        f"Новые игроки · проект №{project}",
-        f"{format_day(period[0]['day'])}–{format_day(period[-1]['day'])} · МСК",
-        "",
-    ]
+    lines = [f"<b>📈 Новые игроки · {days} дней</b>",
+             f"{format_day(period[0]['day'])}–{format_day(period[-1]['day'])} · МСК", ""]
     if known:
-        label = "Всего новых игроков" if len(known) == len(period) else "Новых по доступным дням"
-        lines.extend((f"{label}: {format_count(sum(known))}",
-                      f"Дней с данными: {len(known)} из {len(period)}"))
+        total = sum(known)
+        sign = "+" if total > 0 else ""
+        lines.append(f"Прирост: <b>{sign}{count(total)}</b>")
+        if len(known) < len(period):
+            lines.append(f"Дней с данными: {len(known)} из {len(period)}")
     else:
         lines.append("Для расчёта нужны два соседних дневных снимка.")
     if last:
-        lines.append(f"В базе на {format_day(last['day'])}: {format_count(last['players'])}")
+        lines.append(f"В базе на {format_day(last['day'])}: {count(last['players'])}")
     if known:
-        lines.append("\nПо дням:")
+        peak = max(known)
+        rows = []
         for item in reversed(period):
             delta = item["delta"]
-            if delta is None:
-                value = "нет данных"
-            else:
-                value = f"+{format_count(delta)}" if delta else "0"
-            lines.append(f"{format_day(item['day'])} — {value}")
-    lines.append("\nСнимок — один раз в день, в 23:00 МСК.")
+            value = "—" if delta is None else ("+" if delta > 0 else "") + count(delta)
+            bar = "▰" * max(1, round(7 * delta / peak)) if delta and delta > 0 else ""
+            rows.append((format_day(item["day"]), bar, value))
+        lines.append(table(rows))
+        if len(known) < len(period):
+            lines.append("<i>— нет данных · в сумму не входят</i>")
     return View("\n".join(lines), [
         [button("✓ 7 дней" if days == 7 else "7 дней", "growth:7"),
          button("✓ 30 дней" if days == 30 else "30 дней", "growth:30")],
-        [button("Обновить", f"growth:{days}"), button("‹ Меню", "menu")],
+        [button("↻ Обновить", f"growth:{days}"), button("‹ Меню", "menu")],
     ])
 
 
@@ -223,24 +224,23 @@ async def recent_decisions(db: AsyncSession, project: int, kind: str) -> View:
     if kind == "bans":
         query = query.where(Decision.state == "confirmed", Decision.external_id.is_not(None))
     rows = (await db.scalars(query.order_by(Decision.id.desc()).limit(RECENT_LIMIT))).all()
-    heading = "Последние выданные баны" if kind == "bans" else "Последние решения модерации"
-    keyboard = [
-        [button(
-            f"№{row.id} · {row.primary_pattern} · {STATES.get(row.state, row.state)}",
-            f"decision:{kind}:{row.id}",
-        )]
-        for row in rows
-    ]
-    keyboard.append([button("Обновить", kind), button("‹ Меню", "menu")])
-    text = "Выберите запись для просмотра." if rows else "Подходящих записей пока нет."
-    return View(f"{heading} · проект №{project}\n\n{text}", keyboard)
+    heading = "🚫 Выданные баны" if kind == "bans" else "📋 Последние решения"
+    keyboard = []
+    for row in rows:
+        status = f"Бан №{row.external_id}" if kind == "bans" else STATES.get(row.state, row.state)
+        keyboard.append([button(
+            f"№{row.id} · {row.primary_pattern} · {status}", f"decision:{kind}:{row.id}",
+        )])
+    keyboard.append([button("↻ Обновить", kind), button("‹ Меню", "menu")])
+    hint = "Выберите запись" if rows else "Пока нет записей"
+    return View(f"<b>{heading}</b> · №{project}\n{hint}", keyboard)
 
 
 def format_time(value: object) -> str:
     if type(value) is not int:
         return "—"
     try:
-        return datetime.fromtimestamp(value / 1000, tz=UTC).strftime("%d.%m.%Y %H:%M:%S UTC")
+        return datetime.fromtimestamp(value / 1000, tz=MSK).strftime("%d.%m.%Y %H:%M МСК")
     except (ValueError, OSError, OverflowError):
         return "—"
 
@@ -248,38 +248,40 @@ def format_time(value: object) -> str:
 def show_decision(row: Decision, kind: str) -> View:
     data = decision_details(row, public=True)
     pattern = data["pattern"]
+    icon = {"confirmed": "✅", "failed": "⚠️", "sending": "⏳", "pending": "⏳"}.get(row.state, "📋")
     lines = [
-        f"Решение №{row.id} · {pattern}",
-        STATES.get(row.state, row.state),
-        f"SteamID: {row.steam_id}",
-        f"Проект №{row.project_id} · сервер №{row.server_id}",
-        f"Срабатывание: {format_time(data['at'])}",
+        f"<b>{icon} Решение №{row.id} · {text(pattern)}</b>",
+        f"{text(STATES.get(row.state, row.state))} · {format_time(data['at'])}",
+        f"Сервер №{row.server_id} · <code>{text(row.steam_id)}</code>",
     ]
+    if data["reason"]:
+        lines.append(f"<blockquote>{reason_text(data['reason'])}</blockquote>")
+    if data["verdict"]:
+        lines.append(f"Вердикт: <b>{VERDICTS.get(data['verdict'], '—')}</b>")
     if data["ban_id"]:
         lines.append(f"Бан RustApp: №{data['ban_id']}")
     if data["reference_ban_id"]:
         lines.append(f"Исходный бан: №{data['reference_ban_id']}")
-    lines.extend(("", f"Основание: {data['reason'][:500] or '—'}"))
-    if data["verdict"]:
-        lines.append(f"Вердикт модератора: {VERDICTS.get(data['verdict'], '—')}")
     if check := data["eligibility"]:
         outcome = check.get("outcome", "")
-        lines.append(f"Проверка перед отправкой: {OUTCOMES.get(outcome, outcome)[:160]}")
+        if outcome and outcome != "eligible":
+            lines.append(f"Проверка: {text(OUTCOMES.get(outcome, outcome), 160)}")
         if check.get("diagnostic"):
-            lines.append(f"Подробности: {str(check['diagnostic'])[:200]}")
+            lines.append(text(check['diagnostic'], 200))
         if check.get("combat_kills") is not None:
-            lines.append(f"K/D в окне: {check['combat_kills']} / {check['combat_deaths']}")
+            lines.append(f"Убийства / смерти: {text(check['combat_kills'])} / "
+                         f"{text(check.get('combat_deaths'))}")
         if type(check.get("project_ms")) is int:
-            lines.append(f"Часы за год по проекту: {check['project_ms'] / 3_600_000:.2f}")
+            lines.append(f"За год на проекте: {number(check['project_ms'] / 3_600_000)} ч")
     rules = data["rules"]
-    if rules:
-        lines.append("Сработавшие правила: " + ", ".join(rule["code"] for rule in rules))
+    others = [text(rule["code"]) for rule in rules if rule["code"] != pattern]
+    if others:
+        lines.append("Также сработали: " + ", ".join(others))
     evidence = next((rule["evidence"] for rule in rules if rule["code"] == pattern), {})
-    for label, items in (("Убийства", evidence.get("kills", [])),
-                         ("Репорты", evidence.get("reports", []))):
-        if items:
-            ids = ", ".join(f"№{item['id']}" for item in items[:5])
-            lines.append(f"{label}: {len(items)} ({ids}{', …' if len(items) > 5 else ''})")
+    if kills := evidence.get("kills"):
+        lines.append(f"Убийств в правиле: {len(kills)}")
+    if reports := evidence.get("reports"):
+        lines.append(f"Репортов в правиле: {len(reports)}")
     if row.external_id is not None:
         query = urlencode({"ban-view-id": row.external_id, "ban-view-project": row.project_id})
         url = f"https://rustapp.io/{row.project_id}/bans?{query}"
@@ -294,6 +296,10 @@ def show_decision(row: Decision, kind: str) -> View:
 async def action_view(
     db: AsyncSession, project: int, action: str, rights: list[str]
 ) -> View | None:
+    if action == "rights":
+        labels = [label for code, label in PERMISSIONS.items() if code in rights]
+        return View("<b>🔑 Мои права</b>\n\n" + "\n".join(f"• {text(x)}" for x in labels),
+                    [[button("‹ Меню", "menu")]])
     if action == "menu":
         return await home(db, project, rights)
     if action in {"autoban:on", "autoban:off"}:
@@ -348,7 +354,7 @@ async def route_update(
         if type(message_id) is not int or message_id <= 0 or not isinstance(action, str):
             return Reply(query_id=query_id, alert="Эта кнопка устарела. Откройте /menu.")
         permission = required(action)
-        if permission is None and action != "menu":
+        if permission is None and action not in {"menu", "rights"}:
             return Reply(query_id=query_id, alert="Эта кнопка устарела. Откройте /menu.")
         grant = await access(db, project, actor)
         if not grant or (permission and permission not in grant.permissions):
@@ -406,8 +412,7 @@ async def route_update(
             ), remove_key=True)
         if not grant:
             return Reply(actor, View(
-                "Не удалось активировать ключ. Проверьте /menu. Если доступа нет, "
-                "скопируйте ключ целиком или запросите новый у владельца проекта."
+                "Не удалось активировать ключ. Скопируйте его целиком или запросите новый."
             ), remove_key=True)
     else:
         grant = await access(db, project, actor)
@@ -423,7 +428,7 @@ async def route_update(
         return Reply(actor, menu)
     start = {"message": {**message, "text": "/start"}}
     _, subscription = await handle_subscription(db, start, username)
-    prefix = "✅ Ключ активирован.\n" if key is not None else ""
+    prefix = "✅ <b>Ключ активирован</b>\n" if key is not None else ""
     return Reply(
         actor, View(f"{prefix}{subscription}\n\n{menu.text}", menu.keyboard),
         remove_key=key is not None,

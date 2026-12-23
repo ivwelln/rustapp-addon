@@ -43,7 +43,7 @@ async def publish_reply(http: httpx2.AsyncClient, token: SecretStr, reply: Reply
         http, token, reply.chat_id, reply.message_id, view.text, view.keyboard
     ):
         return
-    await send_message(http, token, reply.chat_id, view.text, keyboard=view.keyboard)
+    await send_message(http, token, reply.chat_id, view.text, keyboard=view.keyboard, html=True)
 
 
 async def register_commands(http: httpx2.AsyncClient, token: SecretStr) -> None:

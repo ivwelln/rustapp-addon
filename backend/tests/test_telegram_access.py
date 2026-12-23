@@ -172,6 +172,8 @@ async def test_bot_denies_legacy_groups_wrong_project_and_forged_callbacks(store
         "batch:review:4",
     ):
         assert (await callback(data)).alert == DENIED
+    rights = (await callback("rights")).view
+    assert PERMISSIONS["stats"] in rights.text and PERMISSIONS["ban"] not in rights.text
     assert (await callback("stats")).view is not None
     await command("/stop")
     assert (await callback("stats")).view is not None

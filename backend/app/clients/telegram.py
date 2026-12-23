@@ -86,11 +86,14 @@ async def send_message(
     chat_id: int,
     text: str,
     *,
+    html: bool = False,
     player_url: str | None = None,
     reply_to: int | None = None,
     keyboard: InlineKeyboard | None = None,
 ) -> int:
     payload: dict[str, Any] = {"chat_id": chat_id, "text": text}
+    if html:
+        payload.update(parse_mode="HTML", link_preview_options={"is_disabled": True})
     if reply_to is not None:
         payload["reply_parameters"] = {"message_id": reply_to}
     if keyboard is not None:
@@ -146,7 +149,7 @@ async def edit_message(
 ) -> bool:
     result = await request(
         http, token, "editMessageText",
-        chat_id=chat_id, message_id=message_id, text=text,
+        chat_id=chat_id, message_id=message_id, text=text, parse_mode="HTML",
         reply_markup={"inline_keyboard": keyboard or []},
         link_preview_options={"is_disabled": True},
     )

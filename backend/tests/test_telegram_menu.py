@@ -152,7 +152,7 @@ async def test_menu_handles_commands_and_callbacks_against_postgresql(monkeypatc
                 assert payload["chat_id"] in {USER, ANOTHER_USER}
                 if method == "editMessageText":
                     assert payload["message_id"] == 17
-                assert "parse_mode" not in payload
+                assert payload["parse_mode"] == "HTML"
                 replies.append(payload)
                 result = {"message_id": 17}
             return httpx2.Response(200, json={"ok": True, "result": result})
@@ -171,7 +171,13 @@ async def test_menu_handles_commands_and_callbacks_against_postgresql(monkeypatc
         expected_intervals = {f"interval:{seconds}" for seconds in (10, 30, 60, 90, 120, 150)}
         assert set(callbacks(replies[4])) == expected_intervals | {"menu"}
         assert "Текущий интервал: 10 с." in replies[5]["text"]
-        assert "За 1 минуту: 2\nЗа 15 минут: 3\nЗа час: 4\nЗа сутки: 5" in replies[6]["text"]
+        assert "rights" in callbacks(replies[0]) and "Ваши права:" not in replies[0]["text"]
+        stats = replies[6]["text"]
+        assert "<pre>" in stats and "МСК" in stats
+        rows = stats.split("<pre>")[1].split("</pre>")[0].splitlines()
+        assert [line.split() for line in rows] == [
+            ["1", "мин", "2"], ["15", "мин", "3"], ["1", "час", "4"], ["24", "часа", "5"]
+        ]
         assert callbacks(replies[7])[:2] == [f"decision:decisions:{pending_id}",
                                              f"decision:decisions:{issued_id}"]
         assert callbacks(replies[8]) == [f"decision:bans:{issued_id}", "bans", "menu"]
@@ -225,14 +231,16 @@ async def test_growth_menu_uses_shared_daily_counts_and_marks_missing_days(monke
             other = TelegramSettings(rustapp_project_id=project + 1, _secrets_dir=None)
             incomplete = await route_update(db, callback("growth:7"), "rustbot", other)
         assert "08.03–14.03 · МСК" in weekly.view.text
-        assert "Новых по доступным дням: 20" in weekly.view.text
+        assert "Прирост: <b>+20</b>" in weekly.view.text
         assert "Дней с данными: 2 из 7" in weekly.view.text
         assert "В базе на 14.03: 1 020" in weekly.view.text
-        assert "14.03 — +20" in weekly.view.text
-        assert "13.03 — нет данных" in weekly.view.text
-        assert "11.03 — 0" in weekly.view.text
+        rows = weekly.view.text.split("<pre>")[1].split("</pre>")[0].splitlines()
+        assert len(rows) == 7 and max(map(len, rows)) <= 25
+        assert rows[0].split() == ["14.03", "▰" * 7, "+20"]
+        assert rows[1].split() == ["13.03", "—"] and "нет данных" in weekly.view.text
+        assert rows[3].split() == ["11.03", "0"]
         assert weekly.view.keyboard[0][0]["text"] == "✓ 7 дней"
-        assert "Новых по доступным дням: 27" in monthly.view.text
+        assert "Прирост: <b>+27</b>" in monthly.view.text
         assert "Дней с данными: 3 из 30" in monthly.view.text
         assert monthly.view.keyboard[0][1]["text"] == "✓ 30 дней"
         assert "Для расчёта нужны два соседних дневных снимка" in incomplete.view.text
