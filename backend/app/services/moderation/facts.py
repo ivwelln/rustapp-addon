@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from ipaddress import ip_address
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.services.moderation.weapons import is_ranged_weapon
 
@@ -17,11 +17,34 @@ class Rule(BaseModel):
     version: int = Field(default=1, ge=1)
 
 
-class Registration(Rule):
+class RegistrationAlert(Rule):
+    action: Literal["off", "observe", "review"] = "review"
+
+    @field_validator("action", mode="before")
+    @classmethod
+    def no_autoban(cls, value):
+        # Legacy deployments may explicitly configure action=ban.
+        return "review" if value == "ban" else value
+
+
+class Registration(RegistrationAlert):
+    action: Literal["off", "observe", "review"] = "observe"
     tolerance_seconds: int = Field(default=60, ge=0, le=MAX_P01_SECONDS)
 
 
-class RecentBan(Rule):
+class BatchWindow(BaseModel, frozen=True):
+    batch_id: int
+    revision: int
+    start_s: int
+    end_s: int
+    mode: Literal["observe", "review"]
+
+
+class BatchRule(RegistrationAlert):
+    windows: tuple[BatchWindow, ...] = ()
+
+
+class RecentBan(RegistrationAlert):
     version: int = Field(default=2, ge=1)
     months: int = Field(default=1, ge=1, le=12)
     minutes: int | None = Field(default=None, gt=0)
@@ -139,7 +162,8 @@ class Patterns(BaseModel):
     P15: RepeatedHeadshotRatio = RepeatedHeadshotRatio()
     P16: LongRangeHeadshotSeries = LongRangeHeadshotSeries()
     P17: BowKill = BowKill()
-    P18: Rule = Rule()
+    P18: RegistrationAlert = RegistrationAlert()
+    P19: BatchRule = BatchRule()
 
 
 class Kill(BaseModel):

@@ -3,7 +3,8 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import CollectionJob, ModerationControl
-from app.services.moderation.facts import Patterns
+from app.models.moderation import RegistrationBatch
+from app.services.moderation.facts import BatchWindow, Patterns
 
 DEFAULT_POLL_SECONDS = 150
 
@@ -66,10 +67,29 @@ async def project_patterns(db: AsyncSession, project: int, defaults: Patterns) -
             ModerationControl.project_id == project
         )
     )
-    if seconds is None or seconds == defaults.P01.tolerance_seconds:
-        return defaults
-    registration = defaults.P01.model_copy(update={"tolerance_seconds": seconds})
-    return defaults.model_copy(update={"P01": registration})
+    windows = tuple(
+        BatchWindow(
+            batch_id=b.id, revision=b.revision, start_s=b.start_s, end_s=b.end_s, mode=b.mode
+        )
+        for b in await db.scalars(
+            select(RegistrationBatch)
+            .where(
+                RegistrationBatch.project_id == project,
+                RegistrationBatch.mode.in_(("observe", "review")),
+            )
+            .order_by(RegistrationBatch.id)
+            .execution_options(populate_existing=True)
+        )
+    )
+    registration = defaults.P01
+    if seconds is not None:
+        registration = registration.model_copy(update={"tolerance_seconds": seconds})
+    return defaults.model_copy(
+        update={
+            "P01": registration,
+            "P19": defaults.P19.model_copy(update={"windows": windows}),
+        }
+    )
 
 
 async def set_p01_tolerance(db: AsyncSession, project: int, seconds: int) -> None:

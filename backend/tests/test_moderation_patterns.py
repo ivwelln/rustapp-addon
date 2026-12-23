@@ -69,7 +69,7 @@ def test_registration_requires_same_prior_ban_for_both_rules():
     assert outcome({"P01": result["P01"]}) == ("P01", "observe")
     ctx = replace(ctx, bans=(Ban(3, "recent", START - 60 * MINUTE, 72345, 163, True),))
     result = evaluate(ctx, rules, entry=True)
-    assert outcome(result) == ("P02", "ban")
+    assert outcome(result) == ("P02", "review")
     assert result["P02"]["evidence"]["bans"][0]["id"] == 3
     result = evaluate(ctx, Patterns.model_validate({"P01": {"action": "off"}}), entry=True)
     assert "P02" not in result
@@ -439,7 +439,7 @@ def test_autoregistration_window(signed_at, expected):
     assert bool(result) is expected
     assert not evaluate(ctx, rules, entry=False)
     if expected:
-        assert outcome(result) == ('P18', 'ban')
+        assert outcome(result) == ('P18', 'review')
         assert 'P18' not in KILL_PATTERNS
         assert current_match('P18', result['P18'], rules)
         assert result['P18']['evidence'] == {'signed_at': signed_at}
@@ -450,8 +450,8 @@ def test_autoregistration_window(signed_at, expected):
 def test_autoregistration_does_not_enable_first_join_rules_on_reconnect():
     signed_at = 1549400400000
     prior = Ban(7, 'other', START - 1, signed_at, 163, True)
-    ctx = replace(example(), signed_at=signed_at, bans=(prior,))
-    assert outcome(evaluate(ctx, Patterns(), entry=True)) == ('P18', 'ban')
+    ctx = replace(example(), signed_at=signed_at, bans=(prior,), private_without_date=False)
+    assert outcome(evaluate(ctx, Patterns(), entry=True)) == ('P18', 'review')
     returning = replace(ctx, first_join=False)
     assert set(evaluate(returning, Patterns(), entry=True)) == {'P18'}
     licensed = replace(ctx, session=ctx.session.model_copy(update={'is_license': True}))

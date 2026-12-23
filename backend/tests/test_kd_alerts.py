@@ -148,7 +148,17 @@ async def test_kd_private_delivery_dedup_and_contents(store):
 
 
 @pytest.mark.parametrize(
-    "case", ["ban", "allow", "active_ban", "active_allow", "timeout", "bad_history", "reject"]
+    "case",
+    [
+        "ban",
+        "registration",
+        "allow",
+        "active_ban",
+        "active_allow",
+        "timeout",
+        "bad_history",
+        "reject",
+    ],
 )
 async def test_manual_actions(store, case):
     from app.clients.rustapp.client import RustAppClient, create_rustapp_http_client
@@ -175,6 +185,7 @@ async def test_manual_actions(store, case):
             connected_at=now - 120000,
             created_at=now,
             chat_id=chat,
+            kind="registration" if case == "registration" else "kd",
             card="alert",
             message_id=44,
         )
@@ -279,7 +290,9 @@ async def test_manual_actions(store, case):
         assert len(sent) == 1
         async with sessions.begin() as db:
             row = await db.scalar(select(Decision).where(Decision.project_id == project))
-            assert row.primary_pattern == "KD" and row.state == "sending"
+            pattern = "REG" if case == "registration" else "KD"
+            assert row.primary_pattern == pattern and row.state == "sending"
+            assert f":{pattern} |" in sent[0]["comment"]
             db.add(
                 ReferenceBan(
                     project_id=project,
@@ -295,3 +308,37 @@ async def test_manual_actions(store, case):
             assert row.state == "confirmed"
         assert await send_next_notification(sessions, tg, token)
         assert "по оповещению" in replies[-1] and "Подтверждён RustApp" in replies[-1]
+
+
+async def test_registration_card_needs_no_kills_and_is_deduplicated(store):
+    from app.services.moderation.evaluate import evaluate, outcome
+    from app.services.moderation.facts import Facts, Patterns
+    from app.services.moderation.kd_alerts import queue_registration_cards
+
+    sessions, project, chat = store
+    now = now_ms()
+    session = Session(
+        project_id=project, server_id=163, steam_id=SID, connected_at=now, is_license=False
+    )
+    facts = Facts(SID, session, now, False, 1549400400000, False, now, (), ())
+    matches = evaluate(facts, Patterns.model_validate({"P18": {"action": "ban"}}), entry=True)
+    assert outcome(matches) == ("P18", "review")
+    async with sessions.begin() as db:
+        for _ in range(2):
+            await queue_registration_cards(db, session, now, matches)
+        card = (await db.scalars(select(Notice).where(Notice.project_id == project))).one()
+        assert card.chat_id == chat and card.kind == "registration" and card.action is None
+        assert "06.02.2019 00:00:00 МСК" in card.card and "P18" in card.card and SID in card.card
+
+    def telegram(request):
+        msg = json.loads(request.content)
+        assert "Возможный авторег" in msg["text"] and "0 убийств" in msg["text"]
+        keys = msg["reply_markup"]["inline_keyboard"]
+        assert keys[0][0]["url"].endswith(SID)
+        assert keys[1][0]["callback_data"].startswith("kd:ban:")
+        assert keys[2][0]["callback_data"].startswith("kd:allow:")
+        return httpx2.Response(200, json={"ok": True, "result": {"message_id": 8}})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(telegram)) as http:
+        assert await send_next_card(sessions, http, SecretStr("test"))
+        assert not await send_next_card(sessions, http, SecretStr("test"))

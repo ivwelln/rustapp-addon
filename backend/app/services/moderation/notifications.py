@@ -13,7 +13,7 @@ from app.models import Decision, PlayerData, TelegramBanNotification, TelegramSu
 from app.models.moderation import TelegramRustAppAlert
 from app.services.dashboard.decisions import reason
 from app.services.moderation.bans import CHEATING_BAN_REASON
-from app.services.moderation.evaluate import MANUAL_KD
+from app.services.moderation.evaluate import MANUAL, MANUAL_REG
 from app.services.moderation.subscriptions import unsubscribe
 
 logger = logging.getLogger(__name__)
@@ -22,9 +22,11 @@ logger = logging.getLogger(__name__)
 def format_ban_message(decision: Decision, player_name: str | None) -> str:
     name = " ".join((player_name or "").split())[:100] or "Имя неизвестно"
     pattern = decision.primary_pattern
-    manual = pattern == MANUAL_KD
+    manual = pattern in MANUAL
     client = "" if manual else " · пиратский клиент"
     title = "Блокировка по оповещению K/D" if manual else "Автоматическая блокировка"
+    if pattern == MANUAL_REG:
+        title = "Ручная блокировка по оповещению о регистрации Steam"
     # A previous bot image may not yet understand a new detector's evidence.
     evidence = reason(decision)
     if not evidence:

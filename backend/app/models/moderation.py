@@ -191,6 +191,7 @@ class TelegramKDNotice(Base):
     chat_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("telegram_subscriptions.chat_id", ondelete="CASCADE")
     )
+    kind: Mapped[str] = mapped_column(Text, server_default="kd")
     card: Mapped[str] = mapped_column(Text)
     message_id: Mapped[int | None] = mapped_column(BigInteger)
     action: Mapped[str | None] = mapped_column(Text)
@@ -203,6 +204,7 @@ class TelegramKDNotice(Base):
             "server_id",
             "connected_at",
             "chat_id",
+            "kind",
             unique=True,
         ),
         Index(
@@ -210,3 +212,35 @@ class TelegramKDNotice(Base):
         ),
         Index("ix_kd_actions", "id", postgresql_where=text("action IS NOT NULL")),
     )
+
+
+class RegistrationBatch(Base):
+    __tablename__ = "registration_batches"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    project_id: Mapped[int]
+    start_s: Mapped[int] = mapped_column(BigInteger)
+    end_s: Mapped[int] = mapped_column(BigInteger)
+    mode: Mapped[str] = mapped_column(Text)
+    revision: Mapped[int] = mapped_column(server_default="1")
+    stats: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    __table_args__ = (
+        Index("ix_batch_project", "project_id", "mode"),
+        CheckConstraint("start_s <= end_s AND end_s - start_s < 259200", name="ck_batch_span"),
+        CheckConstraint(
+            "mode IN ('review','observe','suggested','ignored','expired')",
+            name="ck_batch_mode",
+        ),
+    )
+
+
+class BatchNotice(Base):
+    __tablename__ = "telegram_batch_notices"
+    batch_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("registration_batches.id", ondelete="CASCADE"), primary_key=True
+    )
+    chat_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("telegram_subscriptions.chat_id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    message_id: Mapped[int | None] = mapped_column(BigInteger)

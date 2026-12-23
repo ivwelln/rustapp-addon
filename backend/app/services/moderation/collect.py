@@ -28,7 +28,7 @@ from app.models import (
 from app.services.moderation.eligibility import annual_ms, cached_project_ms
 from app.services.moderation.evaluate import evaluate
 from app.services.moderation.facts import MINUTE, Facts, Kill, Session
-from app.services.moderation.kd_alerts import queue_kd_cards
+from app.services.moderation.kd_alerts import queue_kd_cards, queue_registration_cards
 from app.services.moderation.kill_feed import PAGE_LIMIT, update_coverage
 from app.services.moderation.patterns.private_profile_location import matches_network
 from app.services.moderation.playtime import (
@@ -474,7 +474,7 @@ async def collect(
         network=profile.network,
         whitelisted_online_kills=protected_kills,
     )
-    # P18 also applies on reconnects and when Steam data appears after the initial poll.
+    # P18 and P19 also applies on reconnects and when Steam data appears after the initial poll.
     matches = evaluate(facts, rules, entry=True)
     covered_from = job.kill_feed_covered_from
     if covered_from is not None:
@@ -500,4 +500,5 @@ async def collect(
     await save_decision(db, current, matches, rules)
     # The archived feed trigger indexes deaths on flush, including this poll.
     await db.flush()
+    await queue_registration_cards(db, current, now, matches)
     await queue_kd_cards(db, current, now)
