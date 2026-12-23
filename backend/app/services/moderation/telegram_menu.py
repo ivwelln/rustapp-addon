@@ -21,7 +21,7 @@ from app.crud.projects import project_player_growth
 from app.crud.telegram_access import PERMISSIONS, access, try_activation
 from app.models import Decision, RustAppRequest
 from app.services.dashboard.decisions import decision_details
-from app.services.moderation.kd_alerts import request_action
+from app.services.moderation.kd_alerts import ScreenshotRefreshes, request_action
 from app.services.moderation.registration_alerts import handle_batch
 from app.services.moderation.subscriptions import handle_subscription
 
@@ -111,6 +111,8 @@ def required(action: str) -> str | None:
         return "interval"
     if action.startswith("batch:"):
         return "batches"
+    if action.startswith("kd:shots:"):
+        return "screenshots"
     if action.startswith("kd:ban:"):
         return "ban"
     if action.startswith("kd:allow:"):
@@ -328,7 +330,8 @@ async def action_view(
 
 
 async def route_update(
-    db: AsyncSession, update: dict, username: str, settings: TelegramSettings
+    db: AsyncSession, update: dict, username: str, settings: TelegramSettings,
+    refreshes: ScreenshotRefreshes | None = None,
 ) -> Reply | None:
     project = settings.rustapp_project_id
     callback = update.get("callback_query")
@@ -358,6 +361,12 @@ async def route_update(
         batch = re.fullmatch(r"batch:(review|observe|ignored):([1-9][0-9]{0,18})", action)
         if batch and int(batch[2]) <= 2**63 - 1:
             text = await handle_batch(db, project, actor, message_id, int(batch[2]), batch[1])
+            return Reply(query_id=query_id, alert=text)
+        shots = re.fullmatch(r"kd:shots:([1-9][0-9]{0,18})", action)
+        if shots and int(shots[1]) <= 2**63 - 1:
+            if refreshes is None or refreshes.alkad.project != project:
+                return Reply(query_id=query_id, alert="ALKAD не подключён.")
+            text = await refreshes.request(db, actor, message_id, int(shots[1]))
             return Reply(query_id=query_id, alert=text)
         kd = re.fullmatch(r"kd:(ban|allow):([1-9][0-9]{0,18})", action)
         if kd and int(kd[2]) <= 2**63 - 1:

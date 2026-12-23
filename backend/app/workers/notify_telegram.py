@@ -22,7 +22,7 @@ from app.core.config import DatabaseSettings, TelegramSettings
 from app.core.logging import configure_console_logging
 from app.db.session import open_database_sessions
 from app.models.moderation import TelegramActivationLimit
-from app.services.moderation.kd_alerts import send_next_card
+from app.services.moderation.kd_alerts import ScreenshotRefreshes, send_next_card
 from app.services.moderation.notifications import send_next_alert, send_next_notification
 from app.services.moderation.registration_alerts import send_next_batch
 from app.services.moderation.subscriptions import sync_subscriber_profiles
@@ -58,6 +58,7 @@ async def listen(
     http: httpx2.AsyncClient,
     token: SecretStr,
     settings: TelegramSettings,
+    refreshes: ScreenshotRefreshes | None = None,
 ) -> None:
     throttle = UpdateThrottle()
     username = None
@@ -73,7 +74,7 @@ async def listen(
                 offset = update["update_id"] + 1
                 continue
             async with sessions.begin() as db:
-                reply = await route_update(db, update, username, settings)
+                reply = await route_update(db, update, username, settings, refreshes)
             offset = update["update_id"] + 1
             if reply is not None:
                 message = update.get("message") or {}
@@ -104,14 +105,17 @@ async def dispatch(
     sessions: async_sessionmaker[AsyncSession],
     http: httpx2.AsyncClient,
     token: SecretStr,
-    alkad: Alkad | None = None,
+    refreshes: ScreenshotRefreshes | None = None,
 ) -> None:
+    alkad = refreshes.alkad if refreshes else None
     while True:
         try:
             sent = await send_next_notification(sessions, http, token)
             card = await send_next_card(sessions, http, token, alkad)
             batch = await send_next_batch(sessions, http, token)
             alerted = await send_next_alert(sessions, http, token)
+            if refreshes:
+                await refreshes.send_next(sessions, http, token)
         except (OSError, SQLAlchemyError) as exc:
             logger.warning("Telegram: очередь недоступна | %s", type(exc).__name__)
             await asyncio.sleep(5)
@@ -155,9 +159,10 @@ async def run() -> None:
         logger.info("Telegram: подписки и отправка уведомлений об автобанах запущены")
         tasks.create_task(expire_limits(sessions))
         tasks.create_task(register_commands(send_http, token))
-        tasks.create_task(listen(sessions, poll_http, token, settings))
         alkad = Alkad.configured(alkad_http, settings)
-        tasks.create_task(dispatch(sessions, send_http, token, alkad))
+        refreshes = ScreenshotRefreshes(alkad) if alkad else None
+        tasks.create_task(listen(sessions, poll_http, token, settings, refreshes))
+        tasks.create_task(dispatch(sessions, send_http, token, refreshes))
         tasks.create_task(sync_subscriber_profiles(sessions, send_http, token))
 
 

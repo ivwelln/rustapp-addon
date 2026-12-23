@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from collections import deque
 from datetime import UTC, datetime
 
 import httpx2
@@ -326,6 +327,9 @@ async def send_next_card(
                     and notice.project_id == alkad.project
                     and notice.server_id == alkad.server
                 ):
+                    keyboard.append([{
+                        "text": "📸 Обновить скриншоты", "callback_data": f"kd:shots:{notice.id}"
+                    }])
                     images = await alkad.screenshots(notice.steam_id)
                 notice.message_id = await send_message(
                     http, token, notice.chat_id, notice.card, keyboard=keyboard,
@@ -337,24 +341,98 @@ async def send_next_card(
             return True
     # Commit the card receipt first. A failed album must never replay a ban keyboard.
     if images:
-        async with sessions.begin() as db:
-            card = await db.scalar(
-                select(Notice)
-                .join(
-                    TelegramGrant, and_(*grant_filter(Notice.project_id, Notice.chat_id, "cards"))
-                )
-                .where(Notice.id == card_id, TelegramGrant.permissions.contains(["screenshots"]))
-                .with_for_update(read=True, of=TelegramGrant)
-            )
-            if card and card.message_id:
-                try:
-                    async with asyncio.timeout(10):
-                        await send_screenshots(
-                            http, token, card.chat_id, card.message_id, card.steam_id, images
-                        )
-                except (TelegramError, TimeoutError) as exc:
-                    logger.warning("Telegram: не удалось отправить снимки ALKAD | %s", exc)
+        await deliver_screenshots(sessions, http, token, card_id, images)
     return True
+
+
+def screenshot_card(card_id: int):
+    return (
+        select(Notice)
+        .join(TelegramGrant, and_(*grant_filter(Notice.project_id, Notice.chat_id, "cards")))
+        .where(
+            Notice.id == card_id,
+            Notice.message_id.is_not(None),
+            Notice.created_at > now_ms() - DAY,
+            TelegramGrant.permissions.contains(["screenshots"]),
+        )
+    )
+
+
+async def deliver_screenshots(
+    sessions: async_sessionmaker[AsyncSession],
+    http: httpx2.AsyncClient,
+    token: SecretStr,
+    card_id: int,
+    images: tuple[Screenshot, ...],
+    *,
+    manual: bool = False,
+) -> None:
+    # Re-check the subscription and rights after downloading, including /stop and revocation.
+    async with sessions.begin() as db:
+        card = await db.scalar(
+            screenshot_card(card_id).with_for_update(read=True, of=TelegramGrant)
+        )
+        if not card or not card.message_id:
+            return
+        if images:
+            try:
+                async with asyncio.timeout(10):
+                    await send_screenshots(
+                        http, token, card.chat_id, card.message_id, card.steam_id, images
+                    )
+                return
+            except (TelegramError, TimeoutError) as exc:
+                logger.warning("Telegram: не удалось отправить снимки ALKAD | %s", exc)
+        if manual:
+            text = (
+                "Не удалось отправить снимки. Попробуйте позже."
+                if images
+                else "Нет доступных снимков за 24 часа или ALKAD временно недоступен."
+            )
+            await send_message(http, token, card.chat_id, text, reply_to=card.message_id)
+
+
+class ScreenshotRefreshes:
+    """Single dispatcher for automatic and manual downloads; never block Telegram polling."""
+
+    def __init__(self, alkad: Alkad):
+        self.alkad = alkad
+        self.pending: deque[int] = deque()
+        self.recent: set[int] = set()
+
+    async def request(self, db: AsyncSession, actor: int, message: int, key: int) -> str:
+        card = await db.scalar(
+            screenshot_card(key).where(
+                Notice.project_id == self.alkad.project,
+                Notice.server_id == self.alkad.server,
+                Notice.chat_id == actor,
+                Notice.message_id == message,
+            )
+        )
+        if not card:
+            return "Эта карточка недоступна или устарела."
+        if actor in self.recent or key in self.pending:
+            return "Обновлять скриншоты можно раз в 30 секунд."
+        if len(self.pending) >= 5:
+            return "Очередь обновлений заполнена. Попробуйте позже."
+        self.recent.add(actor)
+        asyncio.get_running_loop().call_later(30, self.recent.discard, actor)
+        self.pending.append(key)
+        return "📸 Запрашиваю последние снимки ALKAD…"
+
+    async def send_next(
+        self, sessions: async_sessionmaker[AsyncSession], http: httpx2.AsyncClient, token: SecretStr
+    ) -> None:
+        if not self.pending:
+            return
+        key = self.pending.popleft()
+        async with sessions() as db:
+            card = await db.scalar(screenshot_card(key))
+            if not card:
+                return
+            sid = card.steam_id
+        images = await self.alkad.screenshots(sid, refresh=True)
+        await deliver_screenshots(sessions, http, token, key, images, manual=True)
 
 
 async def request_action(

@@ -184,11 +184,11 @@ class Alkad:
             return None
         return cls(http, SecretStr(raw), settings)
 
-    async def screenshots(self, sid: str) -> tuple[Screenshot, ...]:
+    async def screenshots(self, sid: str, *, refresh: bool = False) -> tuple[Screenshot, ...]:
         loop = asyncio.get_running_loop()
         if not is_player(sid) or loop.time() < self.cooldown:
             return ()
-        if sid in self.cache:
+        if not refresh and sid in self.cache:
             return self.cache[sid]
         # One short-lived entry for consecutive recipients of the same card.
         self.cache.clear()

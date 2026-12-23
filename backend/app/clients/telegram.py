@@ -87,9 +87,12 @@ async def send_message(
     text: str,
     *,
     player_url: str | None = None,
+    reply_to: int | None = None,
     keyboard: InlineKeyboard | None = None,
 ) -> int:
     payload: dict[str, Any] = {"chat_id": chat_id, "text": text}
+    if reply_to is not None:
+        payload["reply_parameters"] = {"message_id": reply_to}
     if keyboard is not None:
         payload["reply_markup"] = {"inline_keyboard": keyboard}
         payload["link_preview_options"] = {"is_disabled": True}
